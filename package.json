@@ -4,6 +4,9 @@
   "private": true,
   "browserslist": "> 1%",
   "type": "module",
+  "engines": {
+    "node": "26.x"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "node scripts/migrate.mjs && next build",
