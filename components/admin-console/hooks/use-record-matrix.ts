@@ -106,8 +106,23 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
   const [hasLoaded, setHasLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, CellDraft>>({});
+  const draftsRef = useRef<Record<string, CellDraft>>({});
   const [selection, setSelection] = useState<MatrixSelectionRange | null>(null);
   const [editingCell, setEditingCell] = useState<RecordEditingCell | null>(null);
+  const editingSessionRef = useRef<{
+    row: number;
+    col: number;
+    modelId: number;
+    benchmarkId: number;
+    initialValue: string;
+    value: string;
+    committed: boolean;
+  } | null>(null);
+  const [pendingEdit, setPendingEdit] = useState<{
+    modelId: number;
+    benchmarkId: number;
+    nextValueRaw: string;
+  } | null>(null);
   const [multiValueCell, setMultiValueCell] = useState<AdminRecordCell | null>(null);
   const [fillValue, setFillValue] = useState("");
   const [toolBusy, setToolBusy] = useState<RecordToolBusyKind>(null);
@@ -138,11 +153,53 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
     selectionRef.current = selection;
   }, [selection]);
 
+  const applyDrafts = useCallback(
+    (updater: Record<string, CellDraft> | ((prev: Record<string, CellDraft>) => Record<string, CellDraft>)) => {
+      const next = typeof updater === "function" ? updater(draftsRef.current) : updater;
+      draftsRef.current = next;
+      setDrafts(next);
+      return next;
+    },
+    []
+  );
+
+  const cancelEditing = useCallback(() => {
+    if (editingSessionRef.current) {
+      editingSessionRef.current.committed = true;
+      editingSessionRef.current = null;
+    }
+    setPendingEdit(null);
+    setEditingCell(null);
+  }, []);
+
+  const resetDrafts = useCallback(() => {
+    cancelEditing();
+    applyDrafts({});
+  }, [applyDrafts, cancelEditing]);
+
+  /** 只有限定了具体 source（含「无 source」）才允许新增单元格，避免新数据归属不明 */
+  const canCreateCells = filters.sourceMode !== "all";
+  const newRecordSource = filters.sourceMode === "specific" ? filters.source : null;
+
   const models = useMemo(() => matrix?.models ?? [], [matrix]);
   const benchmarks = useMemo(() => matrix?.benchmarks ?? [], [matrix]);
   const cellIndex = useMemo(() => buildCellIndex(matrix), [matrix]);
-  const dirtyCount = countDirtyDrafts(drafts);
-  const pendingDeleteCount = countPendingDeleteDrafts(drafts);
+  const effectiveDrafts = useMemo(() => {
+    if (!pendingEdit) return drafts;
+    const cell = cellIndex.get(getCellKey(pendingEdit.modelId, pendingEdit.benchmarkId));
+    if (!cell && !canCreateCells && pendingEdit.nextValueRaw.trim()) {
+      return drafts;
+    }
+    return setCellDraftValue(drafts, {
+      modelId: pendingEdit.modelId,
+      benchmarkId: pendingEdit.benchmarkId,
+      cell,
+      nextValueRaw: pendingEdit.nextValueRaw,
+      newRecordSource
+    });
+  }, [pendingEdit, drafts, cellIndex, canCreateCells, newRecordSource]);
+  const dirtyCount = countDirtyDrafts(effectiveDrafts);
+  const pendingDeleteCount = countPendingDeleteDrafts(effectiveDrafts);
 
   const sourceKey = sourceEntitiesKey(filters.sourceMode, filters.source);
   const currentSourceEntities = filters.sourceMode === "all" ? null : sourceEntitiesCache[sourceKey] ?? null;
@@ -164,10 +221,6 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
       return { ...prev, [key]: entities };
     });
   }, []);
-
-  /** 只有限定了具体 source（含「无 source」）才允许新增单元格，避免新数据归属不明 */
-  const canCreateCells = filters.sourceMode !== "all";
-  const newRecordSource = filters.sourceMode === "specific" ? filters.source : null;
 
   const selectedCellRefs = useMemo(
     () => getSelectedCellRefs(selection, benchmarks, models),
@@ -204,7 +257,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
         setMatrix(result);
         setHasLoaded(true);
         setSelection(null);
-        setEditingCell(null);
+        cancelEditing();
         setMultiValueCell(null);
       } catch (error) {
         notifyError(error instanceof Error ? error.message : "加载数据矩阵失败");
@@ -212,7 +265,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
         setLoading(false);
       }
     },
-    [filters, notifyError]
+    [cancelEditing, filters, notifyError]
   );
 
   const loadMatrixOnce = useCallback(() => {
@@ -221,9 +274,10 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
   }, [hasLoaded, loading, loadMatrix]);
 
   const confirmDiscardDrafts = useCallback((action: string): boolean => {
-    if (dirtyCount === 0) return true;
+    const currentDirty = Math.max(countDirtyDrafts(draftsRef.current), dirtyCount);
+    if (currentDirty === 0) return true;
     if (typeof window === "undefined") return true;
-    return window.confirm(`还有 ${dirtyCount} 处修改未保存，${action}会丢弃这些改动。是否继续？`);
+    return window.confirm(`还有 ${currentDirty} 处修改未保存，${action}会丢弃这些改动。是否继续？`);
   }, [dirtyCount]);
 
   const fetchSourceEntities = useCallback(
@@ -311,7 +365,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
     const cachedEntities = next.sourceMode === "all" ? null : sourceEntitiesCache[cacheKey] ?? null;
     const pruned = pruneFiltersToSourceEntities(next, cachedEntities);
 
-    setDrafts({});
+    resetDrafts();
     applyFilters(pruned);
     void loadMatrix(pruned);
 
@@ -345,13 +399,93 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
     [cellIndex]
   );
 
+  const commitCellDraft = useCallback(
+    (modelId: number, benchmarkId: number, nextValueRaw: string): Record<string, CellDraft> => {
+      const cell = cellIndex.get(getCellKey(modelId, benchmarkId));
+
+      if (!cell && !canCreateCells && nextValueRaw.trim()) {
+        notifyError("新增单元格前请先在 source 筛选里选定具体数据源（或「无 source」）");
+        return draftsRef.current;
+      }
+
+      return applyDrafts((prev) =>
+        setCellDraftValue(prev, { modelId, benchmarkId, cell, nextValueRaw, newRecordSource })
+      );
+    },
+    [applyDrafts, cellIndex, canCreateCells, newRecordSource, notifyError]
+  );
+
+  const commitActiveEditing = useCallback(
+    (override?: { modelId: number; benchmarkId: number; valueRaw: string }): Record<string, CellDraft> | null => {
+      const session = editingSessionRef.current;
+      if (!session || session.committed) {
+        return null;
+      }
+      if (override && (session.modelId !== override.modelId || session.benchmarkId !== override.benchmarkId)) {
+        return null;
+      }
+      session.committed = true;
+      editingSessionRef.current = null;
+      setPendingEdit(null);
+      setEditingCell(null);
+      const finalValue = override ? override.valueRaw : session.value;
+      return commitCellDraft(session.modelId, session.benchmarkId, finalValue);
+    },
+    [commitCellDraft]
+  );
+
+  const openEditingCell = useCallback(
+    (row: number, col: number) => {
+      const model = models[col];
+      const benchmark = benchmarks[row];
+      if (!model || !benchmark) return;
+
+      const key = getCellKey(model.modelId, benchmark.benchmarkId);
+      const initialValue = draftsRef.current[key]?.nextValueRaw ?? cellIndex.get(key)?.valueRaw ?? "";
+      editingSessionRef.current = {
+        row,
+        col,
+        modelId: model.modelId,
+        benchmarkId: benchmark.benchmarkId,
+        initialValue,
+        value: initialValue,
+        committed: false
+      };
+      setPendingEdit(null);
+      setEditingCell({ row, col });
+    },
+    [benchmarks, cellIndex, models]
+  );
+
+  const onEditingValueChange = useCallback(
+    (modelId: number, benchmarkId: number, value: string) => {
+      const session = editingSessionRef.current;
+      if (
+        !session
+        || session.committed
+        || session.modelId !== modelId
+        || session.benchmarkId !== benchmarkId
+      ) {
+        return;
+      }
+      session.value = value;
+      setPendingEdit({ modelId, benchmarkId, nextValueRaw: value });
+    },
+    []
+  );
+
   function onCellMouseDown(
     row: number,
     col: number,
     event?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }
   ) {
-    if (editingCell) {
-      setEditingCell(null);
+    if (
+      editingSessionRef.current
+      && (editingSessionRef.current.row !== row || editingSessionRef.current.col !== col)
+    ) {
+      commitActiveEditing();
+    } else if (editingCell && (editingCell.row !== row || editingCell.col !== col)) {
+      cancelEditing();
     }
 
     if (event?.shiftKey && selection) {
@@ -397,20 +531,20 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
       const cell = model && benchmark ? cellIndex.get(getCellKey(model.modelId, benchmark.benchmarkId)) : undefined;
       if (cell && cell.recordCount > 1) {
         if (confirmDiscardDrafts("打开多值编辑器")) {
-          setDrafts({});
+          resetDrafts();
           setMultiValueCell(cell);
         }
         return;
       }
-      setEditingCell({ row: prev.startRow, col: prev.startCol });
+      openEditingCell(prev.startRow, prev.startCol);
     },
-    [benchmarks, cellIndex, confirmDiscardDrafts, models]
+    [benchmarks, cellIndex, confirmDiscardDrafts, models, openEditingCell, resetDrafts]
   );
 
   const onSelectRow = useCallback(
     (row: number) => {
       if (models.length === 0) return;
-      setEditingCell(null);
+      commitActiveEditing();
       const next: MatrixSelectionRange = {
         startRow: row,
         startCol: 0,
@@ -420,13 +554,13 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
       selectionRef.current = next;
       setSelection(next);
     },
-    [models.length]
+    [commitActiveEditing, models.length]
   );
 
   const onSelectCol = useCallback(
     (col: number) => {
       if (benchmarks.length === 0) return;
-      setEditingCell(null);
+      commitActiveEditing();
       const next: MatrixSelectionRange = {
         startRow: 0,
         startCol: col,
@@ -436,12 +570,12 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
       selectionRef.current = next;
       setSelection(next);
     },
-    [benchmarks.length]
+    [benchmarks.length, commitActiveEditing]
   );
 
   const onSelectAll = useCallback(() => {
     if (models.length === 0 || benchmarks.length === 0) return;
-    setEditingCell(null);
+    commitActiveEditing();
     const next: MatrixSelectionRange = {
       startRow: 0,
       startCol: 0,
@@ -450,7 +584,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
     };
     selectionRef.current = next;
     setSelection(next);
-  }, [benchmarks.length, models.length]);
+  }, [benchmarks.length, commitActiveEditing, models.length]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -461,24 +595,16 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
 
   const commitCellValue = useCallback(
     (modelId: number, benchmarkId: number, nextValueRaw: string) => {
-      const cell = cellIndex.get(getCellKey(modelId, benchmarkId));
-
-      if (!cell && !canCreateCells && nextValueRaw.trim()) {
-        notifyError("新增单元格前请先在 source 筛选里选定具体数据源（或「无 source」）");
-        return;
-      }
-
-      setDrafts((prev) =>
-        setCellDraftValue(prev, { modelId, benchmarkId, cell, nextValueRaw, newRecordSource })
-      );
+      commitActiveEditing({ modelId, benchmarkId, valueRaw: nextValueRaw });
     },
-    [cellIndex, canCreateCells, newRecordSource, notifyError]
+    [commitActiveEditing]
   );
 
   const clearSelectedCells = useCallback(() => {
     if (selectedCellRefs.length === 0) return;
-    setDrafts((prev) => clearCellDrafts(prev, selectedCellRefs, cellIndex, newRecordSource));
-  }, [selectedCellRefs, cellIndex, newRecordSource]);
+    commitActiveEditing();
+    applyDrafts((prev) => clearCellDrafts(prev, selectedCellRefs, cellIndex, newRecordSource));
+  }, [applyDrafts, selectedCellRefs, cellIndex, commitActiveEditing, newRecordSource]);
 
   const fillSelectedCells = useCallback(
     (valueRaw: string) => {
@@ -493,9 +619,10 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
         return;
       }
 
-      setDrafts((prev) => fillCellDrafts(prev, selectedCellRefs, cellIndex, value, newRecordSource));
+      commitActiveEditing();
+      applyDrafts((prev) => fillCellDrafts(prev, selectedCellRefs, cellIndex, value, newRecordSource));
     },
-    [selectedCellRefs, cellIndex, canCreateCells, newRecordSource, notifyError]
+    [applyDrafts, selectedCellRefs, cellIndex, canCreateCells, commitActiveEditing, newRecordSource, notifyError]
   );
 
   /** 有选区且不在编辑态时：Backspace/Delete 批量清空、Esc 取消选区、Ctrl+A 全选、Ctrl+C 复制选区数据 */
@@ -547,7 +674,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
       if (event.key === "Escape") {
         event.preventDefault();
         setSelection(null);
-        setEditingCell(null);
+        cancelEditing();
         return;
       }
 
@@ -634,17 +761,21 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
     benchmarks,
     cellIndex,
     drafts,
+    cancelEditing,
     onSelectAll
   ]);
 
   // --- 保存 / 放弃 ---
 
   async function saveDrafts() {
-    if (saving || dirtyCount === 0) return;
+    if (saving) return;
+
+    const latestDrafts = commitActiveEditing() ?? draftsRef.current;
+    if (countDirtyDrafts(latestDrafts) === 0) return;
 
     setSaving(true);
     try {
-      const payload = buildDraftSavePayload(drafts);
+      const payload = buildDraftSavePayload(latestDrafts);
       const result = (await postJson("/api/admin/records", { drafts: payload })) as RecordBatchSaveResult;
 
       const details = result.nonNumeric.length > 0
@@ -655,7 +786,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
         : undefined;
 
       notifySuccess(formatBatchSaveSummary(result), details);
-      setDrafts({});
+      resetDrafts();
       await refreshMatrixAndEntities();
     } catch (error) {
       notifyError(error instanceof Error ? error.message : "批量保存失败");
@@ -665,9 +796,9 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
   }
 
   function discardDrafts() {
-    if (dirtyCount === 0) return;
+    if (dirtyCount === 0 && countDirtyDrafts(draftsRef.current) === 0) return;
     if (!confirmDiscardDrafts("放弃修改")) return;
-    setDrafts({});
+    resetDrafts();
   }
 
   async function saveMultiValueRecords(records: Array<{
@@ -726,7 +857,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
       })) as { deleted: number; prunedSourceMeta: number };
 
       notifySuccess(`已删除 ${result.deleted} 条记录`);
-      setDrafts({});
+      resetDrafts();
       setSelection(null);
       setDeleteConfirmOpen(false);
       await refreshMatrixAndEntities();
@@ -749,7 +880,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
       })) as { updated: number; unchanged: number };
 
       notifySuccess(`已归一化为 ${targetScale} 量纲：更新 ${result.updated} 条，跳过 ${result.unchanged} 条`);
-      setDrafts({});
+      resetDrafts();
       await refreshMatrixAndEntities();
     } catch (error) {
       notifyError(error instanceof Error ? error.message : "批量归一化失败");
@@ -803,7 +934,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
       notifySuccess(
         `双值分拆完成：${result.splitCount} 条拆分为 ${result.firstBenchmarkLabel} 与 ${result.secondBenchmarkLabel}`
       );
-      setDrafts({});
+      resetDrafts();
       setSelection(null);
       setSplitDialogOpen(false);
       await refreshMatrixAndEntities();
@@ -878,7 +1009,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
         }
       }
 
-      setDrafts({});
+      resetDrafts();
       setSelection(null);
       applyFilters(nextFilters);
       setReassignTarget(null);
@@ -945,7 +1076,7 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
         };
       }
 
-      setDrafts({});
+      resetDrafts();
       setSelection(null);
       applyFilters(nextFilters);
       setReassignTarget(null);
@@ -979,7 +1110,8 @@ export function useRecordMatrix({ notifySuccess, notifyError }: UseRecordMatrixO
     selection,
     selectedCellRefs,
     editingCell,
-    setEditingCell,
+    cancelEditing,
+    onEditingValueChange,
     multiValueCell,
     setMultiValueCell,
     saveMultiValueRecords,

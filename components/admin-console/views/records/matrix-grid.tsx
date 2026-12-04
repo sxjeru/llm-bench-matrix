@@ -35,6 +35,7 @@ type RecordsMatrixGridProps = {
   ) => void;
   onCellMouseEnter: (row: number, col: number) => void;
   onCommitCellValue: (modelId: number, benchmarkId: number, valueRaw: string) => void;
+  onEditingValueChange?: (modelId: number, benchmarkId: number, valueRaw: string) => void;
   onStopEditing: () => void;
   onOpenReassign: (target: RecordReassignTarget) => void;
   onSelectRow?: (row: number) => void;
@@ -67,10 +68,12 @@ function buildCellTooltip(cell: AdminRecordCell | undefined, draft: CellDraft | 
 
 function CellEditor({
   initialValue,
+  onValueChange,
   onCommit,
   onCancel
 }: {
   initialValue: string;
+  onValueChange?: (value: string) => void;
   onCommit: (value: string) => void;
   onCancel: () => void;
 }) {
@@ -89,6 +92,9 @@ function CellEditor({
       className="input input-xs w-full min-w-[70px] bg-base-100 text-center font-mono rounded border-primary ring-1 ring-primary/60 focus:outline-none"
       aria-label="单元格数值"
       defaultValue={initialValue}
+      onChange={(event) => {
+        onValueChange?.(event.currentTarget.value);
+      }}
       onKeyDown={(event) => {
         // 编辑态里所有按键都不该触发矩阵的框选快捷键（Backspace 批量清空 / Esc 取消选区）
         event.stopPropagation();
@@ -127,6 +133,7 @@ export function RecordsMatrixGrid({
   onCellMouseDown,
   onCellMouseEnter,
   onCommitCellValue,
+  onEditingValueChange,
   onStopEditing,
   onOpenReassign,
   onSelectRow,
@@ -330,6 +337,7 @@ export function RecordsMatrixGrid({
                     {isEditing ? (
                       <CellEditor
                         initialValue={displayValue}
+                        onValueChange={(value) => onEditingValueChange?.(model.modelId, benchmark.benchmarkId, value)}
                         onCommit={(value) => {
                           onCommitCellValue(model.modelId, benchmark.benchmarkId, value);
                           onStopEditing();

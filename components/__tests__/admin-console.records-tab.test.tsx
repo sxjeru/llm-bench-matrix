@@ -1438,5 +1438,132 @@ describe("AdminConsole records tab", () => {
     });
     confirmSpy.mockRestore();
   });
+
+  test("编辑单元格未按回车直接点击其他单元格时，会保留并提交当前编辑值", async () => {
+    const twoColMatrix = {
+      ...filledMatrix,
+      models: [
+        ...filledMatrix.models,
+        {
+          modelId: 2,
+          modelName: "Model B",
+          providerId: 1,
+          providerName: "OpenAI",
+          providerDisplayName: "OpenAI",
+          recordCount: 1
+        }
+      ],
+      cells: [
+        ...filledMatrix.cells,
+        {
+          modelId: 2,
+          benchmarkId: 11,
+          recordId: 102,
+          recordIds: [102],
+          recordCount: 1,
+          valueRaw: "1.28",
+          valueNum: 1.28,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:src",
+          benchTime: "2026-04-01T00:00:00.000Z"
+        }
+      ],
+      totalRecordCount: 2,
+      visibleRecordCount: 2,
+      modelTotalCount: 2
+    };
+    const props = buildProps();
+    props.models = [
+      { id: 1, providerId: 1, modelName: "Model A", canonicalKey: "model-a" },
+      { id: 2, providerId: 1, modelName: "Model B", canonicalKey: "model-b" }
+    ];
+
+    mockFetchSequence(twoColMatrix);
+    const user = userEvent.setup();
+
+    await renderReady(<AdminConsole {...props} />);
+    await openRecordsTabAndFilter(user);
+
+    const firstCell = await screen.findByTestId("record-cell-1-11");
+    const secondCell = await screen.findByTestId("record-cell-2-11");
+
+    const editor = await enterCellEdit(firstCell);
+    fireEvent.change(editor, { target: { value: "$2.19M" } });
+
+    // 直接点击另一个单元格（触发 td 的 onMouseDown preventDefault，不经过 blur）
+    fireEvent.mouseDown(secondCell);
+    fireEvent.mouseUp(document);
+
+    expect(firstCell).toHaveAttribute("data-dirty", "true");
+    expect(firstCell).toHaveTextContent("$2.19M");
+    expect(screen.getByRole("button", { name: "保存更改（已修改 1 项）" })).toBeEnabled();
+    expect(await screen.findByLabelText("单元格数值")).toHaveValue("1.28");
+  });
+
+  test("编辑单元格后不按回车直接点击保存更改即可提交", async () => {
+    const fetchMock = mockFetchSequence(filledMatrix, saveResult, filledMatrix);
+    const user = userEvent.setup();
+
+    await renderReady(<AdminConsole {...buildProps()} />);
+    await openRecordsTabAndFilter(user);
+
+    const cell = await screen.findByTestId("record-cell-1-11");
+    const editor = await enterCellEdit(cell);
+    await user.clear(editor);
+    await user.type(editor, "$2.19M");
+
+    const saveButton = await screen.findByRole("button", { name: "保存更改（已修改 1 项）" });
+    expect(saveButton).toBeEnabled();
+
+    await user.click(saveButton);
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        ([url, init]) => url === "/api/admin/records" && init?.method === "POST"
+      );
+      expect(postCall).toBeTruthy();
+      expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
+        drafts: [
+          {
+            modelId: 1,
+            benchmarkId: 11,
+            recordId: 101,
+            recordIds: [101],
+            valueRaw: "$2.19M",
+            originalValueRaw: "77",
+            source: "text:src",
+            isDeleted: false
+          }
+        ]
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("保存完成：修改 1")).toBeInTheDocument();
+    });
+  });
+
+  test("编辑单元格时按 Escape 会放弃本次输入且不产生草稿", async () => {
+    mockFetchSequence(filledMatrix);
+    const user = userEvent.setup();
+
+    await renderReady(<AdminConsole {...buildProps()} />);
+    await openRecordsTabAndFilter(user);
+
+    const cell = await screen.findByTestId("record-cell-1-11");
+    const editor = await enterCellEdit(cell);
+    await user.clear(editor);
+    await user.type(editor, "$2.19M");
+
+    expect(screen.getByRole("button", { name: "保存更改（已修改 1 项）" })).toBeEnabled();
+
+    fireEvent.keyDown(editor, { key: "Escape" });
+
+    expect(screen.queryByLabelText("单元格数值")).not.toBeInTheDocument();
+    expect(cell).toHaveAttribute("data-dirty", "false");
+    expect(cell).toHaveTextContent("77");
+    expect(screen.getByRole("button", { name: "保存更改" })).toBeDisabled();
+  });
 });
 

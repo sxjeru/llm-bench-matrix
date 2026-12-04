@@ -131,7 +131,8 @@ export function RecordsTab({
     toolBusy,
     selection,
     editingCell,
-    setEditingCell,
+    cancelEditing,
+    onEditingValueChange,
     multiValueCell,
     setMultiValueCell,
     saveMultiValueRecords,
@@ -279,7 +280,8 @@ export function RecordsTab({
           onCellMouseDown={onCellMouseDown}
           onCellMouseEnter={onCellMouseEnter}
           onCommitCellValue={commitCellValue}
-          onStopEditing={() => setEditingCell(null)}
+          onEditingValueChange={onEditingValueChange}
+          onStopEditing={cancelEditing}
           onOpenReassign={openReassignDialog}
           onSelectRow={onSelectRow}
           onSelectCol={onSelectCol}
