@@ -2234,6 +2234,7 @@ input.heatmap-alpha-range::-moz-range-track {
 .admin-pricing-viewport {
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   max-block-size: 70vh;
   max-block-size: 70dvh;
   overflow-anchor: none;
@@ -2242,6 +2243,10 @@ input.heatmap-alpha-range::-moz-range-track {
 .admin-pricing-viewport:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: -2px;
+}
+
+.admin-pricing-table :where(th, td) {
+  padding-inline: 0.5rem;
 }
 
 .admin-pricing-table td {

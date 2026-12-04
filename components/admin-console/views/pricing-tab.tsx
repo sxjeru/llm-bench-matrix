@@ -312,9 +312,9 @@ export function PricingTab({
           tabIndex={0}
           onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
         >
-          <table className="admin-pricing-table table table-sm w-full min-w-[1292px] table-fixed" aria-label="模型价格" aria-rowcount={filteredPrices.length + 1}>
+          <table className="admin-pricing-table table table-sm w-full min-w-[1124px] table-fixed" aria-label="模型价格" aria-rowcount={filteredPrices.length + 1}>
             <colgroup>
-              {[240, 220, 112, 112, 128, 240, 144, 96].map((width, index) => <col key={index} style={{ width }} />)}
+              {[212, 200, 96, 96, 108, 220, 100, 92].map((width, index) => <col key={index} style={{ width }} />)}
             </colgroup>
             <thead className="sticky top-0 z-10 bg-base-100" style={{ height: PRICING_HEADER_HEIGHT }}>
               <tr>
@@ -325,7 +325,7 @@ export function PricingTab({
                 <th>Cache Input</th>
                 <th>高级价格</th>
                 <th>状态</th>
-                <th className="min-w-20">操作</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -344,7 +344,7 @@ export function PricingTab({
 
                 return (
                   <tr key={price.modelId} data-pricing-row={price.modelId} aria-rowindex={index + 2} className={index % 2 === 1 ? "bg-base-200/50" : ""} style={{ height: PRICING_ROW_HEIGHT }}>
-                    <td className="min-w-[220px]">
+                    <td>
                       <div className="flex items-center gap-2">
                         <span className="min-w-0 truncate font-semibold" title={price.modelName}>{price.modelName}</span>
                         {isDirty ? <span className="badge badge-warning badge-xs whitespace-nowrap">未保存</span> : null}
@@ -425,7 +425,7 @@ export function PricingTab({
                         </button>
                       )}
                     </td>
-                    <td className="min-w-[220px]">
+                    <td>
                       <input
                         className="input input-bordered input-xs mb-1 w-full"
                         value={draft.sourceProviderId}
@@ -441,7 +441,7 @@ export function PricingTab({
                     </td>
                     <td>
                       <input
-                        className="input input-bordered input-xs w-24"
+                        className="input input-bordered input-xs w-full"
                         value={draft.inputCost}
                         onChange={(event) => updatePricingCostDraft(price.modelId, "inputCost", event.target.value)}
                         placeholder={formatCost(price.inputCost)}
@@ -449,7 +449,7 @@ export function PricingTab({
                     </td>
                     <td>
                       <input
-                        className="input input-bordered input-xs w-24"
+                        className="input input-bordered input-xs w-full"
                         value={draft.outputCost}
                         onChange={(event) => updatePricingCostDraft(price.modelId, "outputCost", event.target.value)}
                         placeholder={formatCost(price.outputCost)}
@@ -457,13 +457,13 @@ export function PricingTab({
                     </td>
                     <td>
                       <input
-                        className="input input-bordered input-xs w-24"
+                        className="input input-bordered input-xs w-full"
                         value={draft.cacheReadCost}
                         onChange={(event) => updatePricingCostDraft(price.modelId, "cacheReadCost", event.target.value)}
                         placeholder={formatCost(price.cacheReadCost)}
                       />
                     </td>
-                    <td className="min-w-[220px]">
+                    <td>
                       <div className="grid grid-cols-2 gap-1">
                         <input className="input input-bordered input-xs" value={draft.reasoningCost} onChange={(event) => updatePricingCostDraft(price.modelId, "reasoningCost", event.target.value)} placeholder="reasoning" />
                         <input className="input input-bordered input-xs" value={draft.cacheWriteCost} onChange={(event) => updatePricingCostDraft(price.modelId, "cacheWriteCost", event.target.value)} placeholder="cache write" />
@@ -472,11 +472,11 @@ export function PricingTab({
                       </div>
                     </td>
                     <td>
-                      <div className={`inline-flex h-6 items-center rounded-full border-2 bg-transparent px-3 text-xs font-semibold ${getStatusBadgeClass(draftAwareStatus, draft.manualOverride)}`}>
+                      <div className={`inline-flex h-6 items-center whitespace-nowrap rounded-full border-2 bg-transparent px-2.5 text-xs font-semibold ${getStatusBadgeClass(draftAwareStatus, draft.manualOverride)}`}>
                         {getStatusLabel(draftAwareStatus, draft.manualOverride)}
                       </div>
-                      <div className="mt-1 text-xs opacity-60">置信 {price.matchConfidence}</div>
-                      <label className="label mt-1 cursor-pointer justify-start gap-2 p-0 text-xs">
+                      <div className="mt-1 whitespace-nowrap text-xs opacity-60">置信 {price.matchConfidence}</div>
+                      <label className="label mt-1 cursor-pointer justify-start gap-1.5 whitespace-nowrap p-0 text-xs">
                         <input
                           type="checkbox"
                           className="checkbox checkbox-xs"
@@ -486,7 +486,7 @@ export function PricingTab({
                         手动覆盖
                       </label>
                     </td>
-                    <td className="min-w-20 whitespace-nowrap">
+                    <td className="whitespace-nowrap">
                       <button
                         type="button"
                         className={`btn btn-xs min-w-16 whitespace-nowrap px-3 ${isDirty ? "btn-warning" : "btn-primary"}`}
