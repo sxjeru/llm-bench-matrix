@@ -517,7 +517,7 @@ describe("mergeEntity benchmark source meta migration", () => {
     transactionSpy.mockRestore();
   });
 
-  test("矩阵分类继承得到的非 General type 导入时会复用同名 General benchmark，并用 source meta 保留导入分类", async () => {
+  test("导入带非 General 分类时会自动把同名 General benchmark 主表升级为该分类，并用 source meta 保留导入分类", async () => {
     const inputText = [
       "Category\tBenchmark\tGPT-5.4",
       "Professional\tOfficeQA Pro\t68.1"
@@ -569,6 +569,7 @@ describe("mergeEntity benchmark source meta migration", () => {
       .mockReturnValueOnce({ from: modelSelectFrom });
 
     const insertCalls: Array<{ target: string; payload: unknown }> = [];
+    const updateCalls: Array<Record<string, unknown>> = [];
 
     const providerReturning = vi.fn().mockResolvedValue([createdProvider]);
     const providerValues = vi.fn((payload: unknown) => {
@@ -601,10 +602,21 @@ describe("mergeEntity benchmark source meta migration", () => {
       .mockReturnValueOnce({ values: valueRowsInsert })
       .mockReturnValueOnce({ values: sourceMetaValues });
 
+    const txUpdate = vi.fn(() => ({
+      set: vi.fn((payload: Record<string, unknown>) => {
+        updateCalls.push(payload);
+        return {
+          where: vi.fn(() => ({
+            returning: vi.fn().mockResolvedValue([{ ...activeBenchmarks[0], ...payload }])
+          }))
+        };
+      })
+    }));
+
     const tx = {
       select: txSelect,
       insert: txInsert,
-      update: vi.fn(() => ({ set: vi.fn() })),
+      update: txUpdate,
       delete: vi.fn()
     };
 
@@ -617,6 +629,14 @@ describe("mergeEntity benchmark source meta migration", () => {
 
       expect(result.inserted).toBe(1);
       expect(insertCalls.some((call) => call.target === "benchmarks")).toBe(false);
+      expect(updateCalls).toEqual([
+        {
+          benchmarkType: "Professional",
+          canonicalKey: "officeqapro:professional",
+          modalities: ["Text"],
+          higherIsBetter: true
+        }
+      ]);
       expect(valueRowsInsert).toHaveBeenCalledWith([
         expect.objectContaining({
           benchmarkId: 11
@@ -897,7 +917,13 @@ describe("mergeEntity benchmark source meta migration", () => {
     const tx = {
       select: txSelect,
       insert: txInsert,
-      update: vi.fn(() => ({ set: vi.fn() })),
+      update: vi.fn(() => ({
+        set: vi.fn((payload: Record<string, unknown>) => ({
+          where: vi.fn(() => ({
+            returning: vi.fn().mockResolvedValue([{ ...activeBenchmarks[1], ...payload }])
+          }))
+        }))
+      })),
       delete: vi.fn()
     };
 
@@ -1013,7 +1039,13 @@ describe("mergeEntity benchmark source meta migration", () => {
     const tx = {
       select: txSelect,
       insert: txInsert,
-      update: vi.fn(() => ({ set: vi.fn() })),
+      update: vi.fn(() => ({
+        set: vi.fn((payload: Record<string, unknown>) => ({
+          where: vi.fn(() => ({
+            returning: vi.fn().mockResolvedValue([{ ...activeBenchmarks[2], ...payload }])
+          }))
+        }))
+      })),
       delete: vi.fn()
     };
 
@@ -1117,7 +1149,13 @@ describe("mergeEntity benchmark source meta migration", () => {
     const tx = {
       select: txSelect,
       insert: txInsert,
-      update: vi.fn(() => ({ set: vi.fn() })),
+      update: vi.fn(() => ({
+        set: vi.fn((payload: Record<string, unknown>) => ({
+          where: vi.fn(() => ({
+            returning: vi.fn().mockResolvedValue([{ ...activeBenchmarks[0], ...payload }])
+          }))
+        }))
+      })),
       delete: vi.fn()
     };
 
@@ -1349,6 +1387,345 @@ describe("mergeEntity benchmark source meta migration", () => {
           benchmarkId: 10,
           valueRaw: "80.5",
           source: "text:merged-model-test"
+        })
+      ]);
+    } finally {
+      transactionSpy.mockRestore();
+      dbSelectSpy.mockRestore();
+    }
+  });
+
+  test("无分类导入 General benchmark 时保持 General，且 source_meta 走 onConflictDoNothing 不覆盖既有来源分类", async () => {
+    const inputText = [
+      "Benchmark\tGPT-5.4",
+      "OfficeQA Pro\t68.1"
+    ].join("\n");
+
+    const dbSelectSpy = vi.spyOn(dbForTest, "select").mockImplementation(() => {
+      throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+    });
+
+    const activeBenchmarks = [
+      {
+        id: 11,
+        benchmarkName: "OfficeQA Pro",
+        benchmarkType: "General",
+        unit: "score",
+        higherIsBetter: true,
+        modalities: ["Text"],
+        canonicalKey: "officeqapro:general",
+        sourceBenchmarkId: null,
+        mergedIntoBenchmarkId: null,
+        createdAt: new Date("2026-04-01T00:00:00.000Z")
+      }
+    ];
+
+    const createdProvider = { id: 1, name: "OpenAI", slug: "openai", createdAt: new Date("2026-04-01T00:00:00.000Z") };
+    const createdModel = {
+      id: 2,
+      providerId: 1,
+      modelName: "GPT-5.4",
+      modelAlias: null,
+      canonicalKey: "gpt54",
+      sourceModelId: null,
+      mergedIntoModelId: null,
+      createdAt: new Date("2026-04-01T00:00:00.000Z")
+    };
+
+    const txSelect = vi.fn()
+      .mockReturnValueOnce({ from: createSelectFromMock(activeBenchmarks) })
+      .mockReturnValueOnce({ from: createSelectFromMock([]) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([createdProvider]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([]) }) }) });
+
+    const onConflictDoNothing = vi.fn().mockResolvedValue(undefined);
+    const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined);
+    const sourceMetaValues = vi.fn(() => ({ onConflictDoUpdate, onConflictDoNothing }));
+
+    const txInsert = vi.fn()
+      .mockReturnValueOnce({ values: vi.fn(() => ({ onConflictDoUpdate: vi.fn(() => ({ returning: vi.fn().mockResolvedValue([createdProvider]) })) })) })
+      .mockReturnValueOnce({ values: vi.fn(() => ({ returning: vi.fn().mockResolvedValue([createdModel]) })) })
+      .mockReturnValueOnce({ values: vi.fn().mockResolvedValue(undefined) })
+      .mockReturnValueOnce({ values: sourceMetaValues });
+
+    const txUpdate = vi.fn();
+    const tx = {
+      select: txSelect,
+      insert: txInsert,
+      update: txUpdate,
+      delete: vi.fn()
+    };
+
+    const transactionSpy = vi
+      .spyOn(dbForTest, "transaction")
+      .mockImplementation(async (callback: TransactionCallback) => callback(withDefaultRuleRead(tx)));
+
+    try {
+      const result = await importBenchmarkCsvForTest(inputText, "text:no-category");
+
+      expect(result.inserted).toBe(1);
+      expect(txUpdate).not.toHaveBeenCalled();
+      expect(sourceMetaValues).toHaveBeenCalledWith([
+        {
+          benchmarkId: 11,
+          source: "text:no-category",
+          benchmarkType: "General",
+          modalities: ["Text"]
+        }
+      ]);
+      expect(onConflictDoNothing).toHaveBeenCalledTimes(1);
+      expect(onConflictDoUpdate).not.toHaveBeenCalled();
+    } finally {
+      transactionSpy.mockRestore();
+      dbSelectSpy.mockRestore();
+    }
+  });
+
+  test("同批先无分类再带非 General 分类导入时，主表升级并同步更新同批未指定分类来源与模态", async () => {
+    const { importStructuredRows } = await import("@/lib/admin-service");
+
+    const dbSelectSpy = vi.spyOn(dbForTest, "select").mockImplementation(() => {
+      throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+    });
+
+    const activeBenchmarks = [
+      {
+        id: 11,
+        benchmarkName: "MMMU-Vision",
+        benchmarkType: "General",
+        unit: "score",
+        higherIsBetter: true,
+        modalities: ["Text"],
+        canonicalKey: "mmmuvision:general",
+        sourceBenchmarkId: null,
+        mergedIntoBenchmarkId: null,
+        createdAt: new Date("2026-04-01T00:00:00.000Z")
+      }
+    ];
+
+    const createdProvider = { id: 1, name: "OpenAI", slug: "openai", createdAt: new Date("2026-04-01T00:00:00.000Z") };
+    const createdModel = {
+      id: 2,
+      providerId: 1,
+      modelName: "GPT-5.4",
+      modelAlias: null,
+      canonicalKey: "gpt54",
+      sourceModelId: null,
+      mergedIntoModelId: null,
+      createdAt: new Date("2026-04-01T00:00:00.000Z")
+    };
+
+    const txSelect = vi.fn()
+      .mockReturnValueOnce({ from: createSelectFromMock(activeBenchmarks) })
+      .mockReturnValueOnce({ from: createSelectFromMock([]) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([createdProvider]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([]) }) }) });
+
+    const sourceMetaPayloads: Array<{ type: "explicit" | "fallback"; rows: unknown }> = [];
+    const sourceMetaValues = vi.fn((rows: unknown) => ({
+      onConflictDoUpdate: vi.fn(() => {
+        sourceMetaPayloads.push({ type: "explicit", rows });
+        return Promise.resolve(undefined);
+      }),
+      onConflictDoNothing: vi.fn(() => {
+        sourceMetaPayloads.push({ type: "fallback", rows });
+        return Promise.resolve(undefined);
+      })
+    }));
+
+    const txInsert = vi.fn()
+      .mockReturnValueOnce({ values: vi.fn(() => ({ onConflictDoUpdate: vi.fn(() => ({ returning: vi.fn().mockResolvedValue([createdProvider]) })) })) })
+      .mockReturnValueOnce({ values: vi.fn(() => ({ returning: vi.fn().mockResolvedValue([createdModel]) })) })
+      .mockReturnValueOnce({ values: vi.fn().mockResolvedValue(undefined) })
+      .mockReturnValueOnce({ values: sourceMetaValues })
+      .mockReturnValueOnce({ values: sourceMetaValues });
+
+    const updateCalls: Array<Record<string, unknown>> = [];
+    const txUpdate = vi.fn(() => ({
+      set: vi.fn((payload: Record<string, unknown>) => {
+        updateCalls.push(payload);
+        return {
+          where: vi.fn(() => ({
+            returning: vi.fn().mockResolvedValue([{ ...activeBenchmarks[0], ...payload }])
+          }))
+        };
+      })
+    }));
+
+    const tx = {
+      select: txSelect,
+      insert: txInsert,
+      update: txUpdate,
+      delete: vi.fn()
+    };
+
+    const transactionSpy = vi
+      .spyOn(dbForTest, "transaction")
+      .mockImplementation(async (callback: TransactionCallback) => callback(withDefaultRuleRead(tx)));
+
+    try {
+      const result = await importStructuredRows([
+        {
+          providerName: "OpenAI",
+          modelName: "GPT-5.4",
+          benchmarkName: "MMMU-Vision",
+          benchmarkType: "General",
+          benchmarkTypeProvided: false,
+          rawValue: "70.1",
+          source: "text:batch-no-cat"
+        },
+        {
+          providerName: "OpenAI",
+          modelName: "GPT-5.4",
+          benchmarkName: "MMMU-Vision",
+          benchmarkType: "Vision",
+          benchmarkTypeProvided: true,
+          modalities: ["Vision"],
+          rawValue: "71.2",
+          source: "text:batch-with-cat"
+        },
+        {
+          providerName: "OpenAI",
+          modelName: "GPT-5.4",
+          benchmarkName: "MMMU-Vision",
+          benchmarkType: "General",
+          benchmarkTypeProvided: false,
+          rawValue: "72.3",
+          source: "text:batch-after-upgrade"
+        }
+      ]);
+
+      expect(result.inserted).toBe(3);
+      expect(updateCalls).toEqual([
+        {
+          benchmarkType: "Vision",
+          canonicalKey: "mmmuvision:vision",
+          modalities: ["Vision"],
+          higherIsBetter: true
+        }
+      ]);
+      expect(sourceMetaPayloads).toEqual([
+        {
+          type: "explicit",
+          rows: [
+            {
+              benchmarkId: 11,
+              source: "text:batch-with-cat",
+              benchmarkType: "Vision",
+              modalities: ["Vision"]
+            }
+          ]
+        },
+        {
+          type: "fallback",
+          rows: [
+            {
+              benchmarkId: 11,
+              source: "text:batch-no-cat",
+              benchmarkType: "Vision",
+              modalities: ["Vision"]
+            },
+            {
+              benchmarkId: 11,
+              source: "text:batch-after-upgrade",
+              benchmarkType: "Vision",
+              modalities: ["Vision"]
+            }
+          ]
+        }
+      ]);
+    } finally {
+      transactionSpy.mockRestore();
+      dbSelectSpy.mockRestore();
+    }
+  });
+
+  test("目标 (name, A) 已被已合并记录占用时跳过主表升级，仅通过 source_meta 保留分类 A", async () => {
+    const inputText = [
+      "Category\tBenchmark\tGPT-5.4",
+      "Professional\tOfficeQA Pro\t68.1"
+    ].join("\n");
+
+    const dbSelectSpy = vi.spyOn(dbForTest, "select").mockImplementation(() => {
+      throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+    });
+
+    const existingBenchmarks = [
+      {
+        id: 11,
+        benchmarkName: "OfficeQA Pro",
+        benchmarkType: "General",
+        unit: "score",
+        higherIsBetter: true,
+        modalities: ["Text"],
+        canonicalKey: "officeqapro:general",
+        sourceBenchmarkId: null,
+        mergedIntoBenchmarkId: null,
+        createdAt: new Date("2026-04-01T00:00:00.000Z")
+      },
+      {
+        id: 12,
+        benchmarkName: "OfficeQA Pro",
+        benchmarkType: "Professional",
+        unit: "score",
+        higherIsBetter: true,
+        modalities: ["Text"],
+        canonicalKey: "officeqapro:professional",
+        sourceBenchmarkId: null,
+        mergedIntoBenchmarkId: 11,
+        createdAt: new Date("2026-04-01T00:00:00.000Z")
+      }
+    ];
+
+    const createdProvider = { id: 1, name: "OpenAI", slug: "openai", createdAt: new Date("2026-04-01T00:00:00.000Z") };
+    const createdModel = {
+      id: 2,
+      providerId: 1,
+      modelName: "GPT-5.4",
+      modelAlias: null,
+      canonicalKey: "gpt54",
+      sourceModelId: null,
+      mergedIntoModelId: null,
+      createdAt: new Date("2026-04-01T00:00:00.000Z")
+    };
+
+    const txSelect = vi.fn()
+      .mockReturnValueOnce({ from: createSelectFromMock(existingBenchmarks) })
+      .mockReturnValueOnce({ from: createSelectFromMock([]) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([createdProvider]) }) }) })
+      .mockReturnValueOnce({ from: vi.fn().mockReturnValue({ where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([]) }) }) });
+
+    const sourceMetaOnConflictDoUpdate = vi.fn().mockResolvedValue(undefined);
+    const sourceMetaValues = vi.fn(() => ({ onConflictDoUpdate: sourceMetaOnConflictDoUpdate }));
+
+    const txInsert = vi.fn()
+      .mockReturnValueOnce({ values: vi.fn(() => ({ onConflictDoUpdate: vi.fn(() => ({ returning: vi.fn().mockResolvedValue([createdProvider]) })) })) })
+      .mockReturnValueOnce({ values: vi.fn(() => ({ returning: vi.fn().mockResolvedValue([createdModel]) })) })
+      .mockReturnValueOnce({ values: vi.fn().mockResolvedValue(undefined) })
+      .mockReturnValueOnce({ values: sourceMetaValues });
+
+    const txUpdate = vi.fn();
+    const tx = {
+      select: txSelect,
+      insert: txInsert,
+      update: txUpdate,
+      delete: vi.fn()
+    };
+
+    const transactionSpy = vi
+      .spyOn(dbForTest, "transaction")
+      .mockImplementation(async (callback: TransactionCallback) => callback(withDefaultRuleRead(tx)));
+
+    try {
+      const result = await importBenchmarkCsvForTest(inputText, "text:conflict-guard");
+
+      expect(result.inserted).toBe(1);
+      expect(txUpdate).not.toHaveBeenCalled();
+      expect(sourceMetaValues).toHaveBeenCalledWith([
+        expect.objectContaining({
+          benchmarkId: 11,
+          source: "text:conflict-guard",
+          benchmarkType: "Professional"
         })
       ]);
     } finally {

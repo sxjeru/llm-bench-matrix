@@ -90,6 +90,7 @@ function createDbMock(
     existingValues?: ExistingValueRow[];
     /** 传入表示该 benchmark 已存在，ensureBenchmark 会复用它 */
     existingBenchmark?: BenchmarkRow | null;
+    existingBenchmarks?: BenchmarkRow[];
     existingSourceMeta?: SourceMetaRow[];
     findBenchmark?: (canonicalKey: string) => BenchmarkRow | null;
   }
@@ -97,12 +98,14 @@ function createDbMock(
   const { benchmarkSourceMeta, benchmarkValues, benchmarks, models, providers, settings } = schema;
   const existingValues = options.existingValues ?? [];
   const existingBenchmark = options.existingBenchmark ?? null;
+  const existingBenchmarks = options.existingBenchmarks ?? (existingBenchmark ? [existingBenchmark] : []);
   const existingSourceMeta = options.existingSourceMeta ?? [];
 
   const captured = {
     insertedValues: [] as Array<Record<string, unknown>>,
     touchedIds: [] as number[],
     rewrites: [] as Array<Record<string, unknown>>,
+    benchmarkUpdates: [] as Array<Record<string, unknown>>,
     sourceMetaRows: [] as Array<Record<string, unknown>>,
     createdBenchmarkNames: [] as string[]
   };
@@ -116,7 +119,7 @@ function createDbMock(
       from: vi.fn((table: unknown) => {
         // ① 事务开头拉全量 benchmark id，用来判断哪些是本次新建的
         if (table === benchmarks && keys.includes("canonicalKey")) {
-          return Promise.resolve(existingBenchmark ? [existingBenchmark] : []);
+          return Promise.resolve(existingBenchmarks);
         }
 
         if (table === providers && keys.includes("slug")) {
@@ -195,9 +198,17 @@ function createDbMock(
       where: vi.fn((condition: unknown) => {
         if (values.valueRaw !== undefined) {
           captured.rewrites.push(values);
-        } else {
-          captured.touchedIds.push(...collectNumbers(condition));
+          return Promise.resolve(undefined);
         }
+        if (values.benchmarkType !== undefined || values.higherIsBetter !== undefined) {
+          captured.benchmarkUpdates.push(values);
+          const matchedIds = collectNumbers(condition);
+          const baseRow = existingBenchmarks.find((item) => matchedIds.includes(item.id)) ?? existingBenchmark;
+          return {
+            returning: vi.fn().mockResolvedValue(baseRow ? [{ ...baseRow, ...values }] : [])
+          };
+        }
+        captured.touchedIds.push(...collectNumbers(condition));
         return Promise.resolve(undefined);
       })
     })
@@ -800,5 +811,156 @@ describe("importExternalBenchmarkRows", () => {
     expect(unchangedInPreview).toHaveLength(200);
     expect(result.preview).toHaveLength(202);
     expect(result.preview[2].outcome).toBe("unchanged");
+  });
+
+  test("库内已有同名 General benchmark 时，外部导入带非 General 分类会自动升级主表并复用", async () => {
+    const { mock, importExternalBenchmarkRows, bumpCacheVersions } = await setup({
+      existingBenchmark: makeBenchmarkRow({
+        id: 20,
+        benchmarkName: "MMLU-Pro",
+        benchmarkType: "General",
+        canonicalKey: "mmlupro:general",
+        modalities: ["Text"]
+      })
+    });
+
+    const result = await importExternalBenchmarkRows(
+      [{ ...BASE_ROW, benchmarkType: "Knowledge", rawValue: "79.1" }],
+      { source: "Artificial Analysis" }
+    );
+
+    expect(result.inserted).toBe(1);
+    expect(result.createdBenchmarks).toEqual([]);
+    expect(result.publicChanged).toBe(true);
+    expect(mock.captured.createdBenchmarkNames).toEqual([]);
+    expect(mock.captured.benchmarkUpdates).toEqual([
+      {
+        benchmarkType: "Knowledge",
+        canonicalKey: "mmlupro:knowledge",
+        modalities: ["Text"],
+        higherIsBetter: true
+      }
+    ]);
+    expect(mock.captured.sourceMetaRows[0]).toMatchObject({
+      benchmarkId: 20,
+      source: "text:Artificial Analysis",
+      benchmarkType: "Knowledge"
+    });
+    expect(bumpCacheVersions).toHaveBeenCalled();
+  });
+
+  test("库内已有同名非 General benchmark 时，外部导入回落为 General 会复用原实体且保留既有分类", async () => {
+    const { mock, importExternalBenchmarkRows } = await setup({
+      existingBenchmark: makeBenchmarkRow({
+        id: 20,
+        benchmarkName: "MMLU-Pro",
+        benchmarkType: "Reasoning",
+        canonicalKey: "mmlupro:reasoning",
+        modalities: ["Text"]
+      }),
+      existingSourceMeta: [{
+        benchmarkId: 20,
+        source: "text:Artificial Analysis",
+        benchmarkType: "General",
+        modalities: ["Text"]
+      }]
+    });
+
+    const result = await importExternalBenchmarkRows(
+      [{ ...BASE_ROW, benchmarkType: "General", rawValue: "79.1" }],
+      { source: "Artificial Analysis" }
+    );
+
+    expect(result.inserted).toBe(1);
+    expect(result.createdBenchmarks).toEqual([]);
+    expect(mock.captured.createdBenchmarkNames).toEqual([]);
+    expect(mock.captured.benchmarkUpdates).toEqual([]);
+    expect(mock.captured.insertedValues[0]).toMatchObject({
+      benchmarkId: 20,
+      valueRaw: "79.1"
+    });
+    expect(mock.captured.sourceMetaRows[0]).toMatchObject({
+      benchmarkId: 20,
+      source: "text:Artificial Analysis",
+      benchmarkType: "Reasoning"
+    });
+  });
+
+  test("复用已有 higherIsBetter=true 的 benchmark 时，若导入行 higherIsBetter=false 仍会修正方向", async () => {
+    const { mock, importExternalBenchmarkRows, bumpCacheVersions } = await setup({
+      existingBenchmark: makeBenchmarkRow({
+        id: 20,
+        benchmarkName: "Latency Metric",
+        benchmarkType: "Performance",
+        canonicalKey: "latencymetric:performance",
+        higherIsBetter: true
+      })
+    });
+
+    const result = await importExternalBenchmarkRows(
+      [{
+        ...BASE_ROW,
+        benchmarkName: "Latency Metric",
+        benchmarkType: "Performance",
+        higherIsBetter: false,
+        rawValue: "0.42"
+      }],
+      { source: "Artificial Analysis" }
+    );
+
+    expect(result.inserted).toBe(1);
+    expect(result.publicChanged).toBe(true);
+    expect(mock.captured.benchmarkUpdates).toEqual([{ higherIsBetter: false }]);
+    expect(bumpCacheVersions).toHaveBeenCalled();
+  });
+
+  test("原 General 记录已合并到其他实体时，即使存在同名非 General 记录，General 回落仍会写入合并目标", async () => {
+    const mergedGeneral = makeBenchmarkRow({
+      id: 10,
+      benchmarkName: "FooBench",
+      benchmarkType: "General",
+      canonicalKey: "foobench:general",
+      mergedIntoBenchmarkId: 99
+    });
+    const activeCoding = makeBenchmarkRow({
+      id: 20,
+      benchmarkName: "FooBench",
+      benchmarkType: "Coding",
+      canonicalKey: "foobench:coding",
+      mergedIntoBenchmarkId: null
+    });
+    const mergeTarget = makeBenchmarkRow({
+      id: 99,
+      benchmarkName: "FooBench-Target",
+      benchmarkType: "Reasoning",
+      canonicalKey: "foobenchtarget:reasoning",
+      mergedIntoBenchmarkId: null
+    });
+
+    const { mock, importExternalBenchmarkRows } = await setup({
+      existingBenchmarks: [mergedGeneral, activeCoding, mergeTarget]
+    });
+
+    const result = await importExternalBenchmarkRows(
+      [{
+        ...BASE_ROW,
+        benchmarkName: "FooBench",
+        benchmarkType: "General",
+        rawValue: "88.5"
+      }],
+      { source: "Artificial Analysis" }
+    );
+
+    expect(result.inserted).toBe(1);
+    expect(result.createdBenchmarks).toEqual([]);
+    expect(mock.captured.insertedValues[0]).toMatchObject({
+      benchmarkId: 99,
+      valueRaw: "88.5"
+    });
+    expect(mock.captured.sourceMetaRows[0]).toMatchObject({
+      benchmarkId: 99,
+      source: "text:Artificial Analysis",
+      benchmarkType: "Reasoning"
+    });
   });
 });

@@ -2869,7 +2869,7 @@ async function resolveActiveBenchmark(
   let current = benchmark;
   const seenIds = new Set<number>([current.id]);
   while (current.mergedIntoBenchmarkId !== null) {
-    const nextId = current.mergedIntoBenchmarkId;
+    const nextId: number = current.mergedIntoBenchmarkId;
     if (seenIds.has(nextId)) {
       break;
     }
@@ -4199,6 +4199,133 @@ export async function importParsedRecords(
   };
 }
 
+function isGeneralBenchmarkType(benchmarkType: string | null | undefined): boolean {
+  return (benchmarkType ?? "").trim().toLowerCase() === "general";
+}
+
+function buildBenchmarkNameTypeKey(benchmarkName: string, benchmarkType: string): string {
+  return `${benchmarkName}\u0000${benchmarkType}`;
+}
+
+function resolveActiveBenchmarkTargetFromMap(
+  benchmark: typeof benchmarks.$inferSelect,
+  benchmarkById: ReadonlyMap<number, typeof benchmarks.$inferSelect>
+): typeof benchmarks.$inferSelect | null {
+  let current: typeof benchmarks.$inferSelect | null = benchmark;
+  const seenIds = new Set<number>([benchmark.id]);
+
+  while (current && current.mergedIntoBenchmarkId !== null) {
+    const nextId: number = current.mergedIntoBenchmarkId;
+    if (seenIds.has(nextId)) {
+      break;
+    }
+    seenIds.add(nextId);
+    current = benchmarkById.get(nextId) ?? null;
+  }
+
+  return current && current.mergedIntoBenchmarkId === null ? current : null;
+}
+
+function resolveUpgradedBenchmarkModalities(
+  existingModalitiesInput: string[] | null | undefined,
+  importedModalitiesInput: string[] | null | undefined,
+  nextBenchmarkType: string
+): string[] {
+  const existingModalities = normalizeModalities(existingModalitiesInput ?? undefined);
+  const importedModalities = normalizeModalities(
+    importedModalitiesInput?.length ? importedModalitiesInput : [nextBenchmarkType]
+  );
+  const isExistingDefaultTextOnly = existingModalities.length === 1 && existingModalities[0] === "Text";
+  const hasNonTextImportedModalities = importedModalities.some((item) => item !== "Text");
+  return isExistingDefaultTextOnly && hasNonTextImportedModalities
+    ? importedModalities
+    : existingModalities;
+}
+
+async function tryUpgradeGeneralBenchmarkInImport(input: {
+  tx: DbTransactionClient;
+  benchmark: typeof benchmarks.$inferSelect;
+  nextBenchmarkType: string;
+  importedModalities?: string[] | null;
+  forceLowerIsBetter?: boolean;
+  dedupeRule: ModelDedupeRule;
+  occupiedCanonicalKeys: Set<string>;
+  occupiedNameTypeKeys: Set<string>;
+}): Promise<typeof benchmarks.$inferSelect | null> {
+  const nextBenchmarkType = input.nextBenchmarkType.trim();
+  if (!isGeneralBenchmarkType(input.benchmark.benchmarkType)) {
+    return null;
+  }
+  if (!nextBenchmarkType || isGeneralBenchmarkType(nextBenchmarkType)) {
+    return null;
+  }
+
+  const nextCanonicalKey = buildBenchmarkCanonicalKey(
+    input.benchmark.benchmarkName,
+    nextBenchmarkType,
+    input.dedupeRule
+  );
+  const currentNameTypeKey = buildBenchmarkNameTypeKey(
+    input.benchmark.benchmarkName,
+    input.benchmark.benchmarkType
+  );
+  const nextNameTypeKey = buildBenchmarkNameTypeKey(
+    input.benchmark.benchmarkName,
+    nextBenchmarkType
+  );
+
+  const canonicalOccupiedByOther =
+    nextCanonicalKey !== input.benchmark.canonicalKey
+    && input.occupiedCanonicalKeys.has(nextCanonicalKey);
+  const nameTypeOccupiedByOther =
+    nextNameTypeKey !== currentNameTypeKey
+    && input.occupiedNameTypeKeys.has(nextNameTypeKey);
+
+  if (canonicalOccupiedByOther || nameTypeOccupiedByOther) {
+    return null;
+  }
+
+  const nextModalities = resolveUpgradedBenchmarkModalities(
+    input.benchmark.modalities,
+    input.importedModalities,
+    nextBenchmarkType
+  );
+  const shouldForceLowerIsBetter =
+    isLowerBetterBenchmark(input.benchmark.benchmarkName, nextBenchmarkType)
+    || Boolean(input.forceLowerIsBetter);
+  const nextHigherIsBetter = shouldForceLowerIsBetter ? false : input.benchmark.higherIsBetter;
+
+  const updatedResult = await input.tx
+    .update(benchmarks)
+    .set({
+      benchmarkType: nextBenchmarkType,
+      canonicalKey: nextCanonicalKey,
+      modalities: nextModalities,
+      higherIsBetter: nextHigherIsBetter
+    })
+    .where(eq(benchmarks.id, input.benchmark.id))
+    .returning();
+
+  const updated = firstResultRow<typeof benchmarks.$inferSelect>(updatedResult) ?? {
+    ...input.benchmark,
+    benchmarkType: nextBenchmarkType,
+    canonicalKey: nextCanonicalKey,
+    modalities: nextModalities,
+    higherIsBetter: nextHigherIsBetter
+  };
+
+  if (input.benchmark.canonicalKey !== nextCanonicalKey) {
+    input.occupiedCanonicalKeys.delete(input.benchmark.canonicalKey);
+    input.occupiedCanonicalKeys.add(nextCanonicalKey);
+  }
+  if (currentNameTypeKey !== nextNameTypeKey) {
+    input.occupiedNameTypeKeys.delete(currentNameTypeKey);
+    input.occupiedNameTypeKeys.add(nextNameTypeKey);
+  }
+
+  return updated;
+}
+
 async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
   if (rows.length === 0) {
     return { inserted: 0 };
@@ -4218,6 +4345,7 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
         source: string;
         benchmarkType: string;
         modalities: string[];
+        explicit: boolean;
       }
     >();
     const valueRows: Array<typeof benchmarkValues.$inferInsert> = [];
@@ -4226,6 +4354,11 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
       tx.select().from(benchmarks) as Promise<Array<typeof benchmarks.$inferSelect>>,
       tx.select().from(models) as Promise<Array<typeof models.$inferSelect>>
     ]);
+
+    const occupiedCanonicalKeys = new Set(existingBenchmarks.map((benchmark) => benchmark.canonicalKey));
+    const occupiedNameTypeKeys = new Set(
+      existingBenchmarks.map((benchmark) => buildBenchmarkNameTypeKey(benchmark.benchmarkName, benchmark.benchmarkType))
+    );
 
     populateModelCacheWithExisting(existingModels, modelCache);
 
@@ -4353,8 +4486,10 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
 
         const benchmarkType = row.benchmarkType.trim() || "general";
         const hasImportedBenchmarkType = row.benchmarkTypeProvided;
-        const hasNonGeneralParsedBenchmarkType = benchmarkType.toLowerCase() !== "general";
-        const benchmarkTypeForSelection = (hasImportedBenchmarkType || hasNonGeneralParsedBenchmarkType)
+        const hasNonGeneralParsedBenchmarkType = !isGeneralBenchmarkType(benchmarkType);
+        const shouldApplyImportedBenchmarkType =
+          hasImportedBenchmarkType || hasNonGeneralParsedBenchmarkType;
+        const benchmarkTypeForSelection = shouldApplyImportedBenchmarkType
           ? benchmarkType
           : "general";
         const parsedValue = parseBenchmarkValue(row.valueRaw);
@@ -4378,6 +4513,10 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
             { dedupeRule, db: tx }
           );
           benchmark = createdBenchmark;
+          occupiedCanonicalKeys.add(createdBenchmark.canonicalKey);
+          occupiedNameTypeKeys.add(
+            buildBenchmarkNameTypeKey(createdBenchmark.benchmarkName, createdBenchmark.benchmarkType)
+          );
 
           upsertBenchmarkByNameCache(createdBenchmark);
 
@@ -4396,6 +4535,39 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
 
         if (!benchmark) {
           throw new Error(`未能解析 benchmark：${row.benchmarkName}`);
+        }
+
+        if (shouldApplyImportedBenchmarkType && !isGeneralBenchmarkType(benchmarkType)) {
+          const previousCanonicalKey = benchmark.canonicalKey;
+          const upgraded = await tryUpgradeGeneralBenchmarkInImport({
+            tx,
+            benchmark,
+            nextBenchmarkType: benchmarkType,
+            importedModalities: row.modalities,
+            forceLowerIsBetter: row.higherIsBetter === false,
+            dedupeRule,
+            occupiedCanonicalKeys,
+            occupiedNameTypeKeys
+          });
+          if (upgraded) {
+            benchmark = upgraded;
+            for (const [key, item] of benchmarkByCanonicalKeyCache.entries()) {
+              if (item.id !== upgraded.id) continue;
+              if (key === previousCanonicalKey) {
+                benchmarkByCanonicalKeyCache.delete(key);
+              } else {
+                benchmarkByCanonicalKeyCache.set(key, upgraded);
+              }
+            }
+            benchmarkByCanonicalKeyCache.set(upgraded.canonicalKey, upgraded);
+            upsertBenchmarkByNameCache(upgraded);
+            for (const queuedMeta of sourceMetaUpsertMap.values()) {
+              if (queuedMeta.benchmarkId === upgraded.id && !queuedMeta.explicit) {
+                queuedMeta.benchmarkType = upgraded.benchmarkType;
+                queuedMeta.modalities = normalizeModalities(upgraded.modalities);
+              }
+            }
+          }
         }
 
         const shouldForceLowerIsBetter = isLowerBetterBenchmark(benchmark.benchmarkName, benchmark.benchmarkType)
@@ -4419,8 +4591,6 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
         if (normalizedSourceOrNull) {
           // 与 benchmark 选择逻辑一致：显式提供的 type，或解析出的非 general type，
           // 都应写入 source_meta，否则同名 benchmark 复用时预览里改的类别不会落库展示。
-          const shouldApplyImportedBenchmarkType =
-            hasImportedBenchmarkType || hasNonGeneralParsedBenchmarkType;
           const sourceBenchmarkType = shouldApplyImportedBenchmarkType
             ? benchmarkType
             : benchmark.benchmarkType;
@@ -4431,12 +4601,16 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
             : normalizeModalities(benchmark.modalities);
 
           const sourceMetaKey = `${benchmark.id}::${normalizedSourceOrNull}`;
-          sourceMetaUpsertMap.set(sourceMetaKey, {
-            benchmarkId: benchmark.id,
-            source: normalizedSourceOrNull,
-            benchmarkType: sourceBenchmarkType,
-            modalities: sourceModalities
-          });
+          const existingQueuedSourceMeta = sourceMetaUpsertMap.get(sourceMetaKey);
+          if (!existingQueuedSourceMeta || shouldApplyImportedBenchmarkType || !existingQueuedSourceMeta.explicit) {
+            sourceMetaUpsertMap.set(sourceMetaKey, {
+              benchmarkId: benchmark.id,
+              source: normalizedSourceOrNull,
+              benchmarkType: sourceBenchmarkType,
+              modalities: sourceModalities,
+              explicit: shouldApplyImportedBenchmarkType
+            });
+          }
         }
 
         const normalizedValue = normalizeStoredBenchmarkValue(benchmark.benchmarkName, parsedValue);
@@ -4467,8 +4641,15 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
     }
 
     const sourceMetaRows = Array.from(sourceMetaUpsertMap.values());
-    for (let index = 0; index < sourceMetaRows.length; index += batchSize) {
-      const chunk = sourceMetaRows.slice(index, index + batchSize);
+    const explicitSourceMetaRows = sourceMetaRows
+      .filter((item) => item.explicit)
+      .map(({ explicit: _explicit, ...item }) => item);
+    const fallbackSourceMetaRows = sourceMetaRows
+      .filter((item) => !item.explicit)
+      .map(({ explicit: _explicit, ...item }) => item);
+
+    for (let index = 0; index < explicitSourceMetaRows.length; index += batchSize) {
+      const chunk = explicitSourceMetaRows.slice(index, index + batchSize);
       if (chunk.length === 0) continue;
 
       await tx
@@ -4481,6 +4662,18 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
             modalities: sql`excluded.modalities`,
             updatedAt: sql`now()`
           }
+        });
+    }
+
+    for (let index = 0; index < fallbackSourceMetaRows.length; index += batchSize) {
+      const chunk = fallbackSourceMetaRows.slice(index, index + batchSize);
+      if (chunk.length === 0) continue;
+
+      await tx
+        .insert(benchmarkSourceMeta)
+        .values(chunk)
+        .onConflictDoNothing({
+          target: [benchmarkSourceMeta.benchmarkId, benchmarkSourceMeta.source]
         });
     }
 
@@ -4746,8 +4939,15 @@ export async function importExternalBenchmarkRows(
       const [preexistingBenchmarkRows, preexistingProviderRows, existingSourceMetaRows, existingModels] = await Promise.all([
         tx.select({
           id: benchmarks.id,
+          benchmarkName: benchmarks.benchmarkName,
+          benchmarkType: benchmarks.benchmarkType,
+          unit: benchmarks.unit,
+          higherIsBetter: benchmarks.higherIsBetter,
+          modalities: benchmarks.modalities,
           canonicalKey: benchmarks.canonicalKey,
-          higherIsBetter: benchmarks.higherIsBetter
+          sourceBenchmarkId: benchmarks.sourceBenchmarkId,
+          mergedIntoBenchmarkId: benchmarks.mergedIntoBenchmarkId,
+          createdAt: benchmarks.createdAt
         }).from(benchmarks),
         tx.select({ slug: providers.slug, name: providers.name }).from(providers),
         tx
@@ -4762,7 +4962,47 @@ export async function importExternalBenchmarkRows(
         tx.select().from(models) as Promise<Array<typeof models.$inferSelect>>
       ]);
       populateModelCacheWithExisting(existingModels, modelCache);
-      const preexistingBenchmarkById = new Map(preexistingBenchmarkRows.map((row) => [row.id, row]));
+      const preexistingBenchmarkById = new Map(
+        preexistingBenchmarkRows.map((row) => [
+          row.id,
+          { id: row.id, canonicalKey: row.canonicalKey, higherIsBetter: row.higherIsBetter }
+        ])
+      );
+      const benchmarkRowById = new Map(preexistingBenchmarkRows.map((row) => [row.id, row]));
+      const occupiedCanonicalKeys = new Set(preexistingBenchmarkRows.map((row) => row.canonicalKey));
+      const occupiedNameTypeKeys = new Set(
+        preexistingBenchmarkRows.map((row) => buildBenchmarkNameTypeKey(row.benchmarkName, row.benchmarkType))
+      );
+      const activeBenchmarkByCanonicalKey = new Map<string, typeof benchmarks.$inferSelect>();
+      const mergedTargetByCanonicalKey = new Map<string, typeof benchmarks.$inferSelect>();
+      const mergedTargetByNameType = new Map<string, typeof benchmarks.$inferSelect>();
+      const activeBenchmarksByName = new Map<string, Array<typeof benchmarks.$inferSelect>>();
+      preexistingBenchmarkRows
+        .filter((row) => row.mergedIntoBenchmarkId === null)
+        .sort((left, right) => left.id - right.id)
+        .forEach((row) => {
+          activeBenchmarkByCanonicalKey.set(row.canonicalKey, row);
+          const nameKey = row.benchmarkName.trim().toLowerCase();
+          if (!nameKey) return;
+          const list = activeBenchmarksByName.get(nameKey) ?? [];
+          list.push(row);
+          activeBenchmarksByName.set(nameKey, list);
+        });
+      preexistingBenchmarkRows
+        .filter((row) => row.mergedIntoBenchmarkId !== null)
+        .sort((left, right) => left.id - right.id)
+        .forEach((row) => {
+          const target = resolveActiveBenchmarkTargetFromMap(row, benchmarkRowById);
+          if (!target) return;
+          mergedTargetByCanonicalKey.set(row.canonicalKey, target);
+          const nameTypeLowerKey = buildBenchmarkNameTypeKey(
+            row.benchmarkName.trim().toLowerCase(),
+            row.benchmarkType.trim().toLowerCase()
+          );
+          if (!mergedTargetByNameType.has(nameTypeLowerKey)) {
+            mergedTargetByNameType.set(nameTypeLowerKey, target);
+          }
+        });
       const preexistingProviderNameBySlug = new Map(preexistingProviderRows.map((row) => [row.slug, row.name]));
       const existingSourceMetaByKey = new Map(
         existingSourceMetaRows.map((row) => [`${row.benchmarkId}::${row.source}`, row])
@@ -4835,6 +5075,41 @@ export async function importExternalBenchmarkRows(
         unchangedPreview.push(row);
       };
 
+      const syncUpdatedBenchmarkCaches = (
+        updated: typeof benchmarks.$inferSelect,
+        previousCanonicalKey?: string
+      ) => {
+        for (const [key, item] of benchmarkCache.entries()) {
+          if (item.id !== updated.id) continue;
+          if (previousCanonicalKey && key === previousCanonicalKey) {
+            benchmarkCache.delete(key);
+          } else {
+            benchmarkCache.set(key, updated);
+          }
+        }
+        if (previousCanonicalKey) {
+          benchmarkCache.delete(previousCanonicalKey);
+          if (activeBenchmarkByCanonicalKey.get(previousCanonicalKey)?.id === updated.id) {
+            activeBenchmarkByCanonicalKey.delete(previousCanonicalKey);
+          }
+        }
+        activeBenchmarkByCanonicalKey.set(updated.canonicalKey, updated);
+        benchmarkCache.set(updated.canonicalKey, updated);
+
+        const nameKey = updated.benchmarkName.trim().toLowerCase();
+        const list = activeBenchmarksByName.get(nameKey);
+        if (list) {
+          const idx = list.findIndex((item) => item.id === updated.id);
+          if (idx !== -1) list[idx] = updated;
+        }
+        for (const [key, item] of mergedTargetByCanonicalKey.entries()) {
+          if (item.id === updated.id) mergedTargetByCanonicalKey.set(key, updated);
+        }
+        for (const [key, item] of mergedTargetByNameType.entries()) {
+          if (item.id === updated.id) mergedTargetByNameType.set(key, updated);
+        }
+      };
+
       for (const row of rows) {
         const modelName = normalizeNameParenthesisSpacing(row.modelName || "");
         const benchmarkName = normalizeNameParenthesisSpacing(row.benchmarkName || "");
@@ -4877,17 +5152,84 @@ export async function importExternalBenchmarkRows(
         const benchmarkCacheKey = buildBenchmarkCanonicalKey(benchmarkName, benchmarkType, dedupeRule);
         let benchmark = benchmarkCache.get(benchmarkCacheKey);
         if (!benchmark) {
-          benchmark = await ensureBenchmark(
-            {
-              benchmarkName,
-              benchmarkType,
-              unit: row.unit,
-              higherIsBetter: row.higherIsBetter,
-              modalities: row.modalities,
-              sourceBenchmarkId: row.sourceBenchmarkId ?? null
-            },
-            { dedupeRule, db: tx }
-          );
+          const nameKey = benchmarkName.trim().toLowerCase();
+          const sameNameCandidates = activeBenchmarksByName.get(nameKey) ?? [];
+          const normalizedTypeLower = benchmarkType.trim().toLowerCase();
+          const normalizedNameTypeLowerKey = buildBenchmarkNameTypeKey(nameKey, normalizedTypeLower);
+          const exactActiveCandidate =
+            activeBenchmarkByCanonicalKey.get(benchmarkCacheKey)
+            ?? sameNameCandidates.find((item) => item.benchmarkType.trim().toLowerCase() === normalizedTypeLower);
+          const mergedResolvedTarget = !exactActiveCandidate
+            ? (mergedTargetByCanonicalKey.get(benchmarkCacheKey) ?? mergedTargetByNameType.get(normalizedNameTypeLowerKey))
+            : undefined;
+
+          if (exactActiveCandidate) {
+            benchmark = exactActiveCandidate;
+          } else if (mergedResolvedTarget) {
+            benchmark = mergedResolvedTarget;
+          } else if (!isGeneralBenchmarkType(benchmarkType)) {
+            const generalCandidate = sameNameCandidates.find((item) => isGeneralBenchmarkType(item.benchmarkType));
+            if (generalCandidate) {
+              const previousCanonicalKey = generalCandidate.canonicalKey;
+              const upgraded = await tryUpgradeGeneralBenchmarkInImport({
+                tx,
+                benchmark: generalCandidate,
+                nextBenchmarkType: benchmarkType,
+                importedModalities: row.modalities,
+                forceLowerIsBetter: row.higherIsBetter === false,
+                dedupeRule,
+                occupiedCanonicalKeys,
+                occupiedNameTypeKeys
+              });
+              if (upgraded) {
+                benchmark = upgraded;
+                publicChanged = true;
+                syncUpdatedBenchmarkCaches(upgraded, previousCanonicalKey);
+                for (const queuedMeta of sourceMetaUpsertMap.values()) {
+                  if (
+                    queuedMeta.benchmarkId === upgraded.id
+                    && isGeneralBenchmarkType(queuedMeta.benchmarkType)
+                  ) {
+                    queuedMeta.benchmarkType = upgraded.benchmarkType;
+                    queuedMeta.modalities = normalizeModalities(upgraded.modalities);
+                  }
+                }
+              }
+            }
+          } else if (sameNameCandidates.length > 0) {
+            // 上游把未分类指标回落为 General 时，若库里已存在同名非 General 实体，直接复用它而不新建 General 重复行
+            benchmark = sameNameCandidates[0];
+          }
+
+          if (!benchmark) {
+            benchmark = await ensureBenchmark(
+              {
+                benchmarkName,
+                benchmarkType,
+                unit: row.unit,
+                higherIsBetter: row.higherIsBetter,
+                modalities: row.modalities,
+                sourceBenchmarkId: row.sourceBenchmarkId ?? null
+              },
+              { dedupeRule, db: tx }
+            );
+            occupiedCanonicalKeys.add(benchmark.canonicalKey);
+            occupiedNameTypeKeys.add(
+              buildBenchmarkNameTypeKey(benchmark.benchmarkName, benchmark.benchmarkType)
+            );
+            activeBenchmarkByCanonicalKey.set(benchmark.canonicalKey, benchmark);
+            const resolvedNameKey = benchmark.benchmarkName.trim().toLowerCase();
+            if (resolvedNameKey) {
+              const list = activeBenchmarksByName.get(resolvedNameKey) ?? [];
+              if (!list.some((item) => item.id === benchmark!.id)) {
+                activeBenchmarksByName.set(
+                  resolvedNameKey,
+                  [...list, benchmark].sort((left, right) => left.id - right.id)
+                );
+              }
+            }
+          }
+
           benchmarkCache.set(benchmarkCacheKey, benchmark);
           const preexistingBenchmark = preexistingBenchmarkById.get(benchmark.id);
           if (!preexistingBenchmark) {
@@ -4901,6 +5243,24 @@ export async function importExternalBenchmarkRows(
           }
         }
 
+        const shouldForceLowerIsBetter =
+          isLowerBetterBenchmark(benchmark.benchmarkName, benchmark.benchmarkType)
+          || row.higherIsBetter === false;
+        if (shouldForceLowerIsBetter && benchmark.higherIsBetter) {
+          const updatedBenchmarkResult = await tx
+            .update(benchmarks)
+            .set({ higherIsBetter: false })
+            .where(eq(benchmarks.id, benchmark.id))
+            .returning();
+
+          benchmark = firstResultRow<typeof benchmarks.$inferSelect>(updatedBenchmarkResult)
+            ?? { ...benchmark, higherIsBetter: false };
+
+          publicChanged = true;
+          syncUpdatedBenchmarkCaches(benchmark);
+          benchmarkCache.set(benchmarkCacheKey, benchmark);
+        }
+
         const parsedValue = normalizeStoredBenchmarkValue(
           benchmark.benchmarkName,
           parseBenchmarkValue(row.rawValue)
@@ -4912,13 +5272,28 @@ export async function importExternalBenchmarkRows(
         const sameValue = existing ? isSameExternalValue(existing, nextValue) : false;
         const sourceMetaSource = sameValue ? existing!.source : normalizedSource;
         const sourceMetaKey = `${benchmark.id}::${sourceMetaSource}`;
+        const existingSourceMeta = existingSourceMetaByKey.get(sourceMetaKey);
+        const hasSpecificExistingSourceType = Boolean(
+          existingSourceMeta?.benchmarkType && !isGeneralBenchmarkType(existingSourceMeta.benchmarkType)
+        );
+        const shouldKeepNonGeneralBenchmarkType =
+          isGeneralBenchmarkType(benchmarkType) && !isGeneralBenchmarkType(benchmark.benchmarkType);
+        const effectiveSourceBenchmarkType = shouldKeepNonGeneralBenchmarkType
+          ? (hasSpecificExistingSourceType ? existingSourceMeta!.benchmarkType : benchmark.benchmarkType)
+          : benchmarkType;
+        const effectiveSourceModalities = shouldKeepNonGeneralBenchmarkType
+          ? (
+              hasSpecificExistingSourceType
+                ? normalizeModalities(existingSourceMeta!.modalities)
+                : normalizeModalities(benchmark.modalities)
+            )
+          : normalizeModalities(row.modalities?.length ? row.modalities : [benchmarkType]);
         const nextSourceMeta = {
           benchmarkId: benchmark.id,
           source: sourceMetaSource,
-          benchmarkType,
-          modalities: normalizeModalities(row.modalities?.length ? row.modalities : [benchmarkType])
+          benchmarkType: effectiveSourceBenchmarkType,
+          modalities: effectiveSourceModalities
         };
-        const existingSourceMeta = existingSourceMetaByKey.get(sourceMetaKey);
         if (
           !existingSourceMeta
           || existingSourceMeta.benchmarkType !== nextSourceMeta.benchmarkType
