@@ -280,6 +280,7 @@ export function AdminConsole({
     stats: BenchmarkPreviewValueOverlapStats[];
   }>({ key: "", status: "idle", stats: [] });
   const [benchmarkPreviewValueOverlapDebouncedTriggerKey, setBenchmarkPreviewValueOverlapDebouncedTriggerKey] = useState("");
+  const [benchmarkPreviewValueOverlapRetryVersion, setBenchmarkPreviewValueOverlapRetryVersion] = useState(0);
   const benchmarkPreviewValueOverlapLastTriggerKeyRef = useRef("");
   const [importDuplicateRefreshState, setImportDuplicateRefreshState] = useState<{
     status: "idle" | "loading" | "success" | "error";
@@ -786,7 +787,21 @@ export function AdminConsole({
       });
 
     return () => controller.abort();
-  }, [benchmarkPreviewValueOverlapPayload, benchmarkPreviewValueOverlapDebouncedTriggerKey]);
+  }, [
+    benchmarkPreviewValueOverlapPayload,
+    benchmarkPreviewValueOverlapDebouncedTriggerKey,
+    benchmarkPreviewValueOverlapRetryVersion
+  ]);
+
+  const retryBenchmarkPreviewValueOverlap = useCallback(() => {
+    if (!benchmarkPreviewValueOverlapPayload.key) {
+      return;
+    }
+
+    benchmarkPreviewValueOverlapLastTriggerKeyRef.current = "";
+    setBenchmarkPreviewValueOverlapDebouncedTriggerKey(benchmarkPreviewValueOverlapTriggerKey);
+    setBenchmarkPreviewValueOverlapRetryVersion((prev) => prev + 1);
+  }, [benchmarkPreviewValueOverlapPayload.key, benchmarkPreviewValueOverlapTriggerKey]);
 
   const benchmarkPreviewValueOverlapStatsMap = useMemo(() => {
     const map = new Map<string, BenchmarkPreviewValueOverlapStats>();
@@ -3570,6 +3585,7 @@ export function AdminConsole({
             getBenchmarkPreviewValueOverlapStatsKey={getBenchmarkPreviewValueOverlapStatsKey}
             benchmarkPreviewValueOverlapState={benchmarkPreviewValueOverlapState}
             benchmarkPreviewValueOverlapPayload={benchmarkPreviewValueOverlapPayload}
+            onRetryBenchmarkPreviewValueOverlap={retryBenchmarkPreviewValueOverlap}
             getBenchmarkPreviewValueOverlapBadgeClass={getBenchmarkPreviewValueOverlapBadgeClass}
             formatBenchmarkPreviewValueOverlapStats={formatBenchmarkPreviewValueOverlapStats}
             matrixBenchmarkTypeDrafts={matrixBenchmarkTypeDrafts}

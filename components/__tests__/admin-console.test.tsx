@@ -2344,6 +2344,114 @@ describe("AdminConsole text import", () => {
     });
   });
 
+  test("重复率计算失败后，输入框失焦再点击会重新查询并更新重复率", async () => {
+    const user = userEvent.setup();
+
+    const previewResponse: PreviewResponse = {
+      format: "paper-table",
+      total: 2,
+      skipped: 0,
+      warningCount: 0,
+      previewRows: [
+        {
+          rowNumber: 1,
+          providerName: "OpenAI",
+          modelName: "Model A",
+          benchmarkName: "Bench 1",
+          benchmarkType: "Type-C",
+          rawValue: "70.1",
+          valueNum: 70.1,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        },
+        {
+          rowNumber: 2,
+          providerName: "OpenAI",
+          modelName: "Model B",
+          benchmarkName: "Bench 1",
+          benchmarkType: "Type-C",
+          rawValue: "71.2",
+          valueNum: 71.2,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        }
+      ]
+    };
+
+    let overlapCallCount = 0;
+    const queuedPayloads: unknown[] = [previewResponse];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+
+      if (url === "/api/admin/benchmarks/preview-value-overlap") {
+        overlapCallCount += 1;
+        if (overlapCallCount <= 2) {
+          return createJsonResponse({ error: "临时统计失败" }, false, 500);
+        }
+        return createJsonResponse({
+          stats: [
+            {
+              previewBenchmarkKey: "Bench 1@@Type-C",
+              candidateBenchmarkId: 11,
+              previewTotal: 2,
+              modelOverlapCount: 2,
+              exactDuplicateCount: 1,
+              conflictCount: 1,
+              duplicateRate: 0.5
+            }
+          ]
+        });
+      }
+
+      return createJsonResponse(queuedPayloads.shift() ?? {});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await renderReady(<AdminConsole {...buildProps()} />);
+
+    await fillCsvText(user, "dummy");
+    await triggerPreview(user);
+
+    const matrixTable = await findMatrixPreviewTable();
+    const benchmarkInput = within(matrixTable).getByDisplayValue("Bench 1") as HTMLInputElement;
+
+    // 首次点击展开候选列表，展示失败提示且不会提前重试
+    await user.click(benchmarkInput);
+    expect(await screen.findByText("重复率计算失败")).toBeInTheDocument();
+    expect(overlapCallCount).toBe(1);
+
+    // 点击外部使输入框失焦，再点击同一输入框，应重新发起查询（第 2 次仍失败）
+    await user.click(document.body);
+    await user.click(benchmarkInput);
+    await waitFor(() => {
+      expect(overlapCallCount).toBe(2);
+    });
+    expect(await screen.findByText("重复率计算失败")).toBeInTheDocument();
+
+    // 再次失焦后点击，应继续重试并在第 3 次成功更新重复率
+    fireEvent.blur(benchmarkInput);
+    await user.click(benchmarkInput);
+
+    expect(await screen.findByText("重复 1/2 (50%) · 重叠 2 · 冲突 1")).toBeInTheDocument();
+    expect(overlapCallCount).toBe(3);
+
+    // 已计算成功后再失焦点击，不应无意义重复请求
+    await user.click(document.body);
+    await user.click(benchmarkInput);
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    });
+    expect(overlapCallCount).toBe(3);
+  });
+
   test.each([
     { importedName: "Bench 1", targetName: "Bench-1", targetId: 11, modalities: ["Vision", "Audio"], expected: '"Vision,Audio"' },
     { importedName: "Bench 2", targetName: "Bench-2", targetId: 12, modalities: ["Text"], expected: "Text" },

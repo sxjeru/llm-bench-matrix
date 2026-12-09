@@ -101,6 +101,7 @@ type MatrixBenchmarkCandidateFieldProps = {
   benchmarkPreviewValueOverlapPayload: {
     key: string;
   };
+  onRetryBenchmarkPreviewValueOverlap: () => void;
   getBenchmarkPreviewValueOverlapBadgeClass: (stats: BenchmarkPreviewValueOverlapStats) => string;
   formatBenchmarkPreviewValueOverlapStats: (stats: BenchmarkPreviewValueOverlapStats) => string;
 };
@@ -121,11 +122,28 @@ function MatrixBenchmarkCandidateField({
   getBenchmarkPreviewValueOverlapStatsKey,
   benchmarkPreviewValueOverlapState,
   benchmarkPreviewValueOverlapPayload,
+  onRetryBenchmarkPreviewValueOverlap,
   getBenchmarkPreviewValueOverlapBadgeClass,
   formatBenchmarkPreviewValueOverlapStats
 }: MatrixBenchmarkCandidateFieldProps) {
   const anchorRef = useRef<HTMLDivElement>(null);
+  const shouldRetryOverlapOnNextFocusRef = useRef(false);
   const [position, setPosition] = useState<FloatingPosition | null>(null);
+
+  const hasOverlapStatsError =
+    benchmarkPreviewValueOverlapState.key === benchmarkPreviewValueOverlapPayload.key
+    && benchmarkPreviewValueOverlapState.status === "error";
+
+  const handleRetryOverlapIfNeeded = useCallback(() => {
+    if (!shouldRetryOverlapOnNextFocusRef.current) {
+      return;
+    }
+
+    shouldRetryOverlapOnNextFocusRef.current = false;
+    if (hasOverlapStatsError) {
+      onRetryBenchmarkPreviewValueOverlap();
+    }
+  }, [hasOverlapStatsError, onRetryBenchmarkPreviewValueOverlap]);
 
   const updatePosition = useCallback(() => {
     const rect = anchorRef.current?.getBoundingClientRect();
@@ -177,9 +195,6 @@ function MatrixBenchmarkCandidateField({
               const hasResolvedOverlapStats =
                 benchmarkPreviewValueOverlapState.key === benchmarkPreviewValueOverlapPayload.key
                 && benchmarkPreviewValueOverlapState.status === "success";
-              const hasOverlapStatsError =
-                benchmarkPreviewValueOverlapState.key === benchmarkPreviewValueOverlapPayload.key
-                && benchmarkPreviewValueOverlapState.status === "error";
 
               return (
                 <div
@@ -232,6 +247,13 @@ function MatrixBenchmarkCandidateField({
         className="input input-bordered input-xs w-full pr-6"
         value={inputValue}
         onFocus={() => {
+          handleRetryOverlapIfNeeded();
+          if (candidateOptions.length > 0) {
+            setOpenMatrixBenchmarkCandidateFor(matrixRowKey);
+          }
+        }}
+        onClick={() => {
+          handleRetryOverlapIfNeeded();
           if (candidateOptions.length > 0) {
             setOpenMatrixBenchmarkCandidateFor(matrixRowKey);
           }
@@ -247,6 +269,9 @@ function MatrixBenchmarkCandidateField({
           setOpenMatrixBenchmarkCandidateFor(matrixRowKey);
         }}
         onBlur={(e) => {
+          if (hasOverlapStatsError && candidateOptions.length > 0) {
+            shouldRetryOverlapOnNextFocusRef.current = true;
+          }
           onMatrixBenchmarkNameInputBlur(
             matrixRowKey,
             benchmarkName,
@@ -505,6 +530,7 @@ type ImportTabProps = {
   benchmarkPreviewValueOverlapPayload: {
     key: string;
   };
+  onRetryBenchmarkPreviewValueOverlap: () => void;
   getBenchmarkPreviewValueOverlapBadgeClass: (stats: BenchmarkPreviewValueOverlapStats) => string;
   formatBenchmarkPreviewValueOverlapStats: (stats: BenchmarkPreviewValueOverlapStats) => string;
   matrixBenchmarkTypeDrafts: Record<string, string>;
@@ -621,6 +647,7 @@ export function ImportTab({
   getBenchmarkPreviewValueOverlapStatsKey,
   benchmarkPreviewValueOverlapState,
   benchmarkPreviewValueOverlapPayload,
+  onRetryBenchmarkPreviewValueOverlap,
   getBenchmarkPreviewValueOverlapBadgeClass,
   formatBenchmarkPreviewValueOverlapStats,
   matrixBenchmarkTypeDrafts,
@@ -1333,6 +1360,7 @@ export function ImportTab({
                                     getBenchmarkPreviewValueOverlapStatsKey={getBenchmarkPreviewValueOverlapStatsKey}
                                     benchmarkPreviewValueOverlapState={benchmarkPreviewValueOverlapState}
                                     benchmarkPreviewValueOverlapPayload={benchmarkPreviewValueOverlapPayload}
+                                    onRetryBenchmarkPreviewValueOverlap={onRetryBenchmarkPreviewValueOverlap}
                                     getBenchmarkPreviewValueOverlapBadgeClass={getBenchmarkPreviewValueOverlapBadgeClass}
                                     formatBenchmarkPreviewValueOverlapStats={formatBenchmarkPreviewValueOverlapStats}
                                   />
