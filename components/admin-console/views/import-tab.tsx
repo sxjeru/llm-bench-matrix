@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, Dispatch, FormEvent, SetStateAction } from "react";
 import { createPortal } from "react-dom";
-import { FileSpreadsheet, ShieldAlert, Table2, Upload } from "lucide-react";
+import { FileSpreadsheet, Info, ShieldAlert, Table2, Upload } from "lucide-react";
 import { MODALITY_OPTIONS } from "../constants";
 import type {
   BenchmarkOption,
+  BenchmarkPreviewValueOverlapDetail,
   BenchmarkPreviewValueOverlapStats,
   BenchmarkWarningItem,
   ImportWarning,
@@ -79,6 +80,147 @@ type FloatingPosition = {
   maxHeight: number;
 };
 
+type BenchmarkOverlapPopoverProps = {
+  option: BenchmarkCandidateOption;
+  overlapStats: BenchmarkPreviewValueOverlapStats;
+  details: BenchmarkPreviewValueOverlapDetail[];
+  position: FloatingPosition;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+};
+
+function BenchmarkOverlapDetailPopover({
+  option,
+  overlapStats,
+  details,
+  position,
+  onMouseEnter,
+  onMouseLeave
+}: BenchmarkOverlapPopoverProps) {
+  return createPortal(
+    <div
+      role="tooltip"
+      aria-label={`${option.label} 重叠与冲突明细`}
+      data-matrix-benchmark-candidate-container="true"
+      data-benchmark-overlap-detail-popover="true"
+      className="fixed z-[10000] overflow-hidden rounded-lg border border-base-300 bg-base-100/95 shadow-2xl backdrop-blur"
+      style={{
+        left: position.left,
+        top: position.top,
+        width: position.width,
+        maxHeight: position.maxHeight
+      }}
+      onMouseDown={(event) => event.preventDefault()}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/80 bg-base-200/70 px-3 py-2">
+        <span className="truncate text-xs font-semibold text-base-content">
+          {`${option.label} [${option.targetId}]`}
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium">
+          {overlapStats.exactDuplicateCount > 0 ? (
+            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+              匹配 {overlapStats.exactDuplicateCount}
+            </span>
+          ) : null}
+          {overlapStats.conflictCount > 0 ? (
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
+              冲突 {overlapStats.conflictCount}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="max-h-[260px] overflow-auto">
+        <table className="table table-xs w-full text-xs">
+          <thead className="sticky top-0 z-10 bg-base-200/95 text-[11px] text-base-content/70 backdrop-blur">
+            <tr>
+              <th className="w-14 px-2 py-1.5">状态</th>
+              <th className="px-2 py-1.5">模型</th>
+              <th className="px-2 py-1.5">预览值</th>
+              <th className="px-2 py-1.5">库内已有值</th>
+            </tr>
+          </thead>
+          <tbody>
+            {details.map((detail, index) => {
+              const isMatch = detail.status === "match";
+              const showDbModelName =
+                detail.dbModelName.trim().toLowerCase() !== detail.modelName.trim().toLowerCase();
+
+              return (
+                <tr
+                  key={`${option.targetId}-${detail.modelName}-${index}`}
+                  data-overlap-detail-status={detail.status}
+                  className={
+                    isMatch
+                      ? "border-b border-base-300/50 bg-emerald-500/10 hover:bg-emerald-500/15"
+                      : "border-b border-base-300/50 bg-amber-500/12 hover:bg-amber-500/20"
+                  }
+                >
+                  <td className="px-2 py-1.5 align-top">
+                    <span
+                      className={
+                        isMatch
+                          ? "inline-flex rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                          : "inline-flex rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                      }
+                    >
+                      {isMatch ? "匹配" : "冲突"}
+                    </span>
+                  </td>
+                  <td className="px-2 py-1.5 align-top font-medium text-base-content">
+                    <div>{detail.modelName}</div>
+                    {showDbModelName ? (
+                      <div className="text-[10px] font-normal text-base-content/60">
+                        库内: {detail.dbModelName}
+                      </div>
+                    ) : null}
+                  </td>
+                  <td className="px-2 py-1.5 align-top font-mono tabular-nums text-base-content">
+                    {detail.previewRawValue}
+                  </td>
+                  <td className="px-2 py-1.5 align-top">
+                    <div className="space-y-1">
+                      {detail.existingValues.map((existing, existingIndex) => (
+                        <div
+                          key={`${existing.valueRaw}-${existing.source ?? ""}-${existingIndex}`}
+                          className="flex flex-wrap items-center gap-1"
+                        >
+                          <span className="font-mono tabular-nums text-base-content">
+                            {existing.valueRaw}
+                          </span>
+                          {existing.source ? (
+                            <span className="rounded bg-base-200/90 px-1 py-0.5 text-[10px] text-base-content/75">
+                              {existing.source}
+                            </span>
+                          ) : null}
+                          {existing.valueNote ? (
+                            <span className="text-[10px] text-base-content/65">
+                              ({existing.valueNote})
+                            </span>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {overlapStats.detailsTruncated ? (
+        <div className="border-t border-base-300/70 bg-base-200/50 px-3 py-1.5 text-[11px] text-base-content/70">
+          已优先展示冲突项，显示前 {details.length} / {overlapStats.modelOverlapCount} 条重叠记录
+        </div>
+      ) : null}
+    </div>,
+    document.body
+  );
+}
+
 type MatrixBenchmarkCandidateFieldProps = {
   matrixRowKey: string;
   benchmarkName: string;
@@ -127,8 +269,64 @@ function MatrixBenchmarkCandidateField({
   formatBenchmarkPreviewValueOverlapStats
 }: MatrixBenchmarkCandidateFieldProps) {
   const anchorRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const hoverOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shouldRetryOverlapOnNextFocusRef = useRef(false);
   const [position, setPosition] = useState<FloatingPosition | null>(null);
+  const [hoveredOptionTargetId, setHoveredOptionTargetId] = useState<number | null>(null);
+  const [hoverPopoverPosition, setHoverPopoverPosition] = useState<FloatingPosition | null>(null);
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => {
+    clearHoverTimers();
+  }, [clearHoverTimers]);
+
+  const scheduleHoverClose = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      setHoveredOptionTargetId(null);
+    }, 120);
+  }, []);
+
+  const cancelHoverClose = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const handleOptionMouseEnter = useCallback((targetId: number) => {
+    clearHoverTimers();
+
+    if (hoveredOptionTargetId !== null) {
+      setHoveredOptionTargetId(targetId);
+      return;
+    }
+
+    hoverOpenTimerRef.current = setTimeout(() => {
+      hoverOpenTimerRef.current = null;
+      setHoveredOptionTargetId(targetId);
+    }, 100);
+  }, [clearHoverTimers, hoveredOptionTargetId]);
 
   const hasOverlapStatsError =
     benchmarkPreviewValueOverlapState.key === benchmarkPreviewValueOverlapPayload.key
@@ -157,6 +355,34 @@ function MatrixBenchmarkCandidateField({
     });
   }, []);
 
+  const updateHoverPopoverPosition = useCallback(() => {
+    if (hoveredOptionTargetId === null) return;
+    const dropdownRect = dropdownRef.current?.getBoundingClientRect();
+    const optionRect = optionRefs.current.get(hoveredOptionTargetId)?.getBoundingClientRect();
+    if (!dropdownRect || !optionRect) return;
+
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const popoverWidth = Math.min(480, Math.max(280, viewportWidth - 24));
+    const maxHeight = Math.min(340, Math.max(160, viewportHeight - 24));
+    const gap = 8;
+
+    let left = dropdownRect.right + gap;
+    if (left + popoverWidth > viewportWidth - 12) {
+      const leftSide = dropdownRect.left - gap - popoverWidth;
+      left = leftSide >= 12 ? leftSide : Math.max(12, viewportWidth - popoverWidth - 12);
+    }
+
+    const top = Math.max(12, Math.min(optionRect.top, viewportHeight - maxHeight - 12));
+
+    setHoverPopoverPosition({
+      left,
+      top,
+      width: popoverWidth,
+      maxHeight
+    });
+  }, [hoveredOptionTargetId]);
+
   useLayoutEffect(() => {
     if (!isOpen) return;
 
@@ -170,10 +396,42 @@ function MatrixBenchmarkCandidateField({
     };
   }, [isOpen, updatePosition]);
 
+  const hoveredOption = useMemo(() => {
+    if (!isOpen || hoveredOptionTargetId === null) return null;
+    return candidateOptions.find((option) => option.targetId === hoveredOptionTargetId) ?? null;
+  }, [candidateOptions, hoveredOptionTargetId, isOpen]);
+
+  const hoveredOverlapStats = useMemo(() => {
+    if (!hoveredOption) return undefined;
+    return benchmarkPreviewValueOverlapStatsMap.get(
+      getBenchmarkPreviewValueOverlapStatsKey(matrixRowKey, hoveredOption.targetId)
+    );
+  }, [benchmarkPreviewValueOverlapStatsMap, getBenchmarkPreviewValueOverlapStatsKey, hoveredOption, matrixRowKey]);
+
+  const hasHoveredOverlapDetails = Boolean(
+    hoveredOverlapStats
+    && hoveredOverlapStats.modelOverlapCount > 0
+    && (hoveredOverlapStats.details?.length ?? 0) > 0
+  );
+
+  useLayoutEffect(() => {
+    if (!isOpen || hoveredOptionTargetId === null || !hasHoveredOverlapDetails) return;
+
+    updateHoverPopoverPosition();
+    window.addEventListener("resize", updateHoverPopoverPosition);
+    window.addEventListener("scroll", updateHoverPopoverPosition, true);
+
+    return () => {
+      window.removeEventListener("resize", updateHoverPopoverPosition);
+      window.removeEventListener("scroll", updateHoverPopoverPosition, true);
+    };
+  }, [hasHoveredOverlapDetails, hoveredOptionTargetId, isOpen, updateHoverPopoverPosition]);
+
   const dropdown =
     isOpen && position && typeof document !== "undefined"
       ? createPortal(
           <div
+            ref={dropdownRef}
             role="listbox"
             data-matrix-benchmark-candidate-container="true"
             className="fixed z-[9999] overflow-auto rounded-md border border-base-300 bg-base-100/95 p-1 shadow-xl backdrop-blur"
@@ -195,16 +453,33 @@ function MatrixBenchmarkCandidateField({
               const hasResolvedOverlapStats =
                 benchmarkPreviewValueOverlapState.key === benchmarkPreviewValueOverlapPayload.key
                 && benchmarkPreviewValueOverlapState.status === "success";
+              const hasOverlapDetails = Boolean(
+                overlapStats && overlapStats.modelOverlapCount > 0 && (overlapStats.details?.length ?? 0) > 0
+              );
 
               return (
                 <div
                   key={`matrix-benchmark-override-option-${matrixRowKey}-${option.targetId}`}
+                  ref={(node) => {
+                    if (node) {
+                      optionRefs.current.set(option.targetId, node);
+                    } else {
+                      optionRefs.current.delete(option.targetId);
+                    }
+                  }}
                   role="option"
                   aria-selected={false}
                   tabIndex={-1}
-                  className="cursor-pointer rounded-sm px-2 py-1 text-left text-xs leading-5 text-base-content hover:bg-base-200/90"
+                  title={hasOverlapDetails ? "悬停查看重叠与冲突明细" : undefined}
+                  className={`cursor-pointer rounded-sm px-2 py-1 text-left text-xs leading-5 text-base-content hover:bg-base-200/90 ${
+                    hoveredOptionTargetId === option.targetId ? "bg-base-200/90" : ""
+                  }`}
+                  onMouseEnter={() => handleOptionMouseEnter(option.targetId)}
+                  onMouseLeave={scheduleHoverClose}
                   onMouseDown={(event) => {
                     event.preventDefault();
+                    clearHoverTimers();
+                    setHoveredOptionTargetId(null);
                     applyBenchmarkOverwriteByTargetId(matrixRowKey, option.targetId);
                     setOpenMatrixBenchmarkCandidateFor(null);
                   }}
@@ -213,6 +488,8 @@ function MatrixBenchmarkCandidateField({
                       return;
                     }
                     event.preventDefault();
+                    clearHoverTimers();
+                    setHoveredOptionTargetId(null);
                     applyBenchmarkOverwriteByTargetId(matrixRowKey, option.targetId);
                     setOpenMatrixBenchmarkCandidateFor(null);
                   }}
@@ -221,9 +498,10 @@ function MatrixBenchmarkCandidateField({
                     <span className="font-medium">{`${option.label} [${option.targetId}]`}</span>
                     {overlapStats ? (
                       <span
-                        className={`inline-flex shrink-0 whitespace-nowrap text-[11px] font-medium ${getBenchmarkPreviewValueOverlapBadgeClass(overlapStats)}`}
+                        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium ${getBenchmarkPreviewValueOverlapBadgeClass(overlapStats)}`}
                       >
-                        {formatBenchmarkPreviewValueOverlapStats(overlapStats)}
+                        <span>{formatBenchmarkPreviewValueOverlapStats(overlapStats)}</span>
+                        {hasOverlapDetails ? <Info className="h-3 w-3 opacity-75" aria-hidden="true" /> : null}
                       </span>
                     ) : isLoadingOverlapStats ? (
                       <span className="inline-flex shrink-0 whitespace-nowrap text-[11px] font-medium text-base-content/60">重复率计算中...</span>
@@ -241,6 +519,25 @@ function MatrixBenchmarkCandidateField({
         )
       : null;
 
+  const hoverPopover =
+    isOpen
+    && hoveredOption
+    && hoveredOverlapStats
+    && hasHoveredOverlapDetails
+    && hoverPopoverPosition
+    && typeof document !== "undefined"
+      ? (
+        <BenchmarkOverlapDetailPopover
+          option={hoveredOption}
+          overlapStats={hoveredOverlapStats}
+          details={hoveredOverlapStats.details ?? []}
+          position={hoverPopoverPosition}
+          onMouseEnter={cancelHoverClose}
+          onMouseLeave={scheduleHoverClose}
+        />
+      )
+      : null;
+
   return (
     <div ref={anchorRef} className="relative" data-matrix-benchmark-candidate-container="true">
       <input
@@ -248,12 +545,20 @@ function MatrixBenchmarkCandidateField({
         value={inputValue}
         onFocus={() => {
           handleRetryOverlapIfNeeded();
+          if (!isOpen) {
+            clearHoverTimers();
+            setHoveredOptionTargetId(null);
+          }
           if (candidateOptions.length > 0) {
             setOpenMatrixBenchmarkCandidateFor(matrixRowKey);
           }
         }}
         onClick={() => {
           handleRetryOverlapIfNeeded();
+          if (!isOpen) {
+            clearHoverTimers();
+            setHoveredOptionTargetId(null);
+          }
           if (candidateOptions.length > 0) {
             setOpenMatrixBenchmarkCandidateFor(matrixRowKey);
           }
@@ -262,6 +567,8 @@ function MatrixBenchmarkCandidateField({
           const nextInput = e.target.value;
           const parsedTargetId = parseExplicitMergeEntityId(nextInput);
           if (parsedTargetId !== null && applyBenchmarkOverwriteByTargetId(matrixRowKey, parsedTargetId)) {
+            clearHoverTimers();
+            setHoveredOptionTargetId(null);
             setOpenMatrixBenchmarkCandidateFor(null);
             return;
           }
@@ -269,6 +576,8 @@ function MatrixBenchmarkCandidateField({
           setOpenMatrixBenchmarkCandidateFor(matrixRowKey);
         }}
         onBlur={(e) => {
+          clearHoverTimers();
+          setHoveredOptionTargetId(null);
           if (hasOverlapStatsError && candidateOptions.length > 0) {
             shouldRetryOverlapOnNextFocusRef.current = true;
           }
@@ -284,6 +593,7 @@ function MatrixBenchmarkCandidateField({
       />
       {hasExactMatch ? <ExactMatchDot title={exactMatchTitle} /> : null}
       {dropdown}
+      {hoverPopover}
     </div>
   );
 }

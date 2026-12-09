@@ -3074,6 +3074,20 @@ export type BenchmarkPreviewValueOverlapInput = {
   }>;
 };
 
+export type BenchmarkPreviewValueOverlapDetailExistingValue = {
+  valueRaw: string;
+  source: string | null;
+  valueNote: string | null;
+};
+
+export type BenchmarkPreviewValueOverlapDetail = {
+  modelName: string;
+  dbModelName: string;
+  previewRawValue: string;
+  status: "match" | "conflict";
+  existingValues: BenchmarkPreviewValueOverlapDetailExistingValue[];
+};
+
 export type BenchmarkPreviewValueOverlapStats = {
   previewBenchmarkKey: string;
   candidateBenchmarkId: number;
@@ -3082,7 +3096,11 @@ export type BenchmarkPreviewValueOverlapStats = {
   exactDuplicateCount: number;
   conflictCount: number;
   duplicateRate: number;
+  details?: BenchmarkPreviewValueOverlapDetail[];
+  detailsTruncated?: boolean;
 };
+
+const MAX_PREVIEW_OVERLAP_DETAILS = 30;
 
 function normalizeBenchmarkOverlapNumericValue(value: unknown): string | null {
   if (value === null || value === undefined) {
@@ -3237,6 +3255,7 @@ export async function getBenchmarkPreviewValueOverlapStats(
     ? await db
         .select({
           id: models.id,
+          modelName: models.modelName,
           canonicalKey: models.canonicalKey
         })
         .from(models)
@@ -3277,7 +3296,9 @@ export async function getBenchmarkPreviewValueOverlapStats(
         modelId: benchmarkValues.modelId,
         valueRaw: benchmarkValues.valueRaw,
         valueNum: benchmarkValues.valueNum,
-        valueNum2: benchmarkValues.valueNum2
+        valueNum2: benchmarkValues.valueNum2,
+        valueNote: benchmarkValues.valueNote,
+        source: benchmarkValues.source
       })
       .from(benchmarkValues)
       .where(
@@ -3288,41 +3309,78 @@ export async function getBenchmarkPreviewValueOverlapStats(
       )
   ]);
 
-  const modelIdByCanonicalKey = new Map<string, number>();
+  const modelByCanonicalKey = new Map<string, { id: number; modelName: string }>();
   matchedModels.forEach((model) => {
-    if (!modelIdByCanonicalKey.has(model.canonicalKey)) {
-      modelIdByCanonicalKey.set(model.canonicalKey, model.id);
+    if (!modelByCanonicalKey.has(model.canonicalKey)) {
+      modelByCanonicalKey.set(model.canonicalKey, {
+        id: model.id,
+        modelName: model.modelName
+      });
     }
   });
 
   const benchmarkNameById = new Map(candidateBenchmarks.map((benchmark) => [benchmark.id, benchmark.benchmarkName]));
-  const existingValuesByBenchmarkModel = new Map<string, Set<string>>();
+  const existingValuesByBenchmarkModel = new Map<
+    string,
+    {
+      valueKeys: Set<string>;
+      values: BenchmarkPreviewValueOverlapDetailExistingValue[];
+      seenDisplayKeys: Set<string>;
+    }
+  >();
 
   existingValues.forEach((value) => {
     const key = `${value.benchmarkId}:${value.modelId}`;
     const valueKey = getBenchmarkOverlapValueKey(value);
-    const existingSet = existingValuesByBenchmarkModel.get(key);
-    if (existingSet) {
-      existingSet.add(valueKey);
-      return;
+    const normalizedSource = typeof value.source === "string" && value.source.trim().length > 0
+      ? value.source.trim()
+      : null;
+    const normalizedNote = typeof value.valueNote === "string" && value.valueNote.trim().length > 0
+      ? value.valueNote.trim()
+      : null;
+    const displayKey = `${value.valueRaw}\u0000${normalizedSource ?? ""}\u0000${normalizedNote ?? ""}`;
+
+    let entry = existingValuesByBenchmarkModel.get(key);
+    if (!entry) {
+      entry = {
+        valueKeys: new Set(),
+        values: [],
+        seenDisplayKeys: new Set()
+      };
+      existingValuesByBenchmarkModel.set(key, entry);
     }
 
-    existingValuesByBenchmarkModel.set(key, new Set([valueKey]));
+    entry.valueKeys.add(valueKey);
+    if (!entry.seenDisplayKeys.has(displayKey)) {
+      entry.seenDisplayKeys.add(displayKey);
+      entry.values.push({
+        valueRaw: value.valueRaw,
+        source: normalizedSource,
+        valueNote: normalizedNote
+      });
+    }
   });
 
   const stats: BenchmarkPreviewValueOverlapStats[] = [];
 
   items.forEach((item) => {
     const previewCells = item.cells.filter((cell) => cell.rawValue.trim().length > 0);
-    const resolvedPreviewCells = previewCells.map((cell) => ({
-      rawValue: cell.rawValue,
-      modelId: modelIdByCanonicalKey.get(canonicalKeyByModelName.get(cell.modelName) ?? "") ?? null
-    }));
+    const resolvedPreviewCells = previewCells.map((cell) => {
+      const matchedModel = modelByCanonicalKey.get(canonicalKeyByModelName.get(cell.modelName) ?? "");
+      return {
+        modelName: cell.modelName,
+        rawValue: cell.rawValue,
+        modelId: matchedModel?.id ?? null,
+        dbModelName: matchedModel?.modelName ?? cell.modelName
+      };
+    });
 
     item.candidateBenchmarkIds.forEach((candidateBenchmarkId) => {
       let modelOverlapCount = 0;
       let exactDuplicateCount = 0;
       let conflictCount = 0;
+      const conflictDetails: BenchmarkPreviewValueOverlapDetail[] = [];
+      const matchDetails: BenchmarkPreviewValueOverlapDetail[] = [];
       const candidateBenchmarkName = benchmarkNameById.get(candidateBenchmarkId) ?? "";
 
       resolvedPreviewCells.forEach((cell) => {
@@ -3330,8 +3388,8 @@ export async function getBenchmarkPreviewValueOverlapStats(
           return;
         }
 
-        const existingValueKeys = existingValuesByBenchmarkModel.get(`${candidateBenchmarkId}:${cell.modelId}`);
-        if (!existingValueKeys) {
+        const existingEntry = existingValuesByBenchmarkModel.get(`${candidateBenchmarkId}:${cell.modelId}`);
+        if (!existingEntry) {
           return;
         }
 
@@ -3339,12 +3397,33 @@ export async function getBenchmarkPreviewValueOverlapStats(
 
         const previewValue = normalizeStoredBenchmarkValue(candidateBenchmarkName, parseBenchmarkValue(cell.rawValue));
         const previewValueKey = getBenchmarkOverlapValueKey(previewValue);
-        if (existingValueKeys.has(previewValueKey)) {
+        const isExactMatch = existingEntry.valueKeys.has(previewValueKey);
+        if (isExactMatch) {
           exactDuplicateCount += 1;
         } else {
           conflictCount += 1;
         }
+
+        const detail: BenchmarkPreviewValueOverlapDetail = {
+          modelName: cell.modelName,
+          dbModelName: cell.dbModelName,
+          previewRawValue: cell.rawValue,
+          status: isExactMatch ? "match" : "conflict",
+          existingValues: existingEntry.values
+        };
+
+        if (isExactMatch) {
+          if (matchDetails.length < MAX_PREVIEW_OVERLAP_DETAILS) {
+            matchDetails.push(detail);
+          }
+        } else if (conflictDetails.length < MAX_PREVIEW_OVERLAP_DETAILS) {
+          conflictDetails.push(detail);
+        }
       });
+
+      const combinedDetails = [...conflictDetails, ...matchDetails];
+      const details = combinedDetails.slice(0, MAX_PREVIEW_OVERLAP_DETAILS);
+      const detailsTruncated = modelOverlapCount > details.length;
 
       stats.push({
         previewBenchmarkKey: item.previewBenchmarkKey,
@@ -3353,7 +3432,9 @@ export async function getBenchmarkPreviewValueOverlapStats(
         modelOverlapCount,
         exactDuplicateCount,
         conflictCount,
-        duplicateRate: previewCells.length > 0 ? exactDuplicateCount / previewCells.length : 0
+        duplicateRate: previewCells.length > 0 ? exactDuplicateCount / previewCells.length : 0,
+        ...(details.length > 0 ? { details } : {}),
+        ...(detailsTruncated ? { detailsTruncated: true } : {})
       });
     });
   });

@@ -569,6 +569,20 @@ export type BenchmarkValueOverlapStats = {
   targetModelCount: number;
 };
 
+export type BenchmarkPreviewValueOverlapDetailExistingValue = {
+  valueRaw: string;
+  source: string | null;
+  valueNote: string | null;
+};
+
+export type BenchmarkPreviewValueOverlapDetail = {
+  modelName: string;
+  dbModelName: string;
+  previewRawValue: string;
+  status: "match" | "conflict";
+  existingValues: BenchmarkPreviewValueOverlapDetailExistingValue[];
+};
+
 export type BenchmarkPreviewValueOverlapStats = {
   previewBenchmarkKey: string;
   candidateBenchmarkId: number;
@@ -577,6 +591,8 @@ export type BenchmarkPreviewValueOverlapStats = {
   exactDuplicateCount: number;
   conflictCount: number;
   duplicateRate: number;
+  details?: BenchmarkPreviewValueOverlapDetail[];
+  detailsTruncated?: boolean;
 };
 
 export type DuplicateConfidence = "high" | "medium" | "low";

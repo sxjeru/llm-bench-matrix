@@ -2452,6 +2452,190 @@ describe("AdminConsole text import", () => {
     expect(overlapCallCount).toBe(3);
   });
 
+  test("鼠标悬停在有重叠或冲突的候选下拉项时展示明细浮层，且匹配行底色为浅绿", async () => {
+    const user = userEvent.setup();
+
+    const previewResponse: PreviewResponse = {
+      format: "paper-table",
+      total: 3,
+      skipped: 0,
+      warningCount: 0,
+      previewRows: [
+        {
+          rowNumber: 1,
+          providerName: "OpenAI",
+          modelName: "Model A",
+          benchmarkName: "Bench 1",
+          benchmarkType: "Type-C",
+          rawValue: "70.1",
+          valueNum: 70.1,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        },
+        {
+          rowNumber: 2,
+          providerName: "OpenAI",
+          modelName: "Model B",
+          benchmarkName: "Bench 1",
+          benchmarkType: "Type-C",
+          rawValue: "85.5",
+          valueNum: 85.5,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        },
+        {
+          rowNumber: 3,
+          providerName: "OpenAI",
+          modelName: "Model New",
+          benchmarkName: "Bench 1",
+          benchmarkType: "Type-C",
+          rawValue: "90.0",
+          valueNum: 90.0,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        }
+      ]
+    };
+
+    const queuedPayloads: unknown[] = [previewResponse];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+
+      if (url === "/api/admin/benchmarks/preview-value-overlap") {
+        return createJsonResponse({
+          stats: [
+            {
+              previewBenchmarkKey: "Bench 1@@Type-C",
+              candidateBenchmarkId: 11,
+              previewTotal: 3,
+              modelOverlapCount: 2,
+              exactDuplicateCount: 1,
+              conflictCount: 1,
+              duplicateRate: 1 / 3,
+              details: [
+                {
+                  modelName: "Model B",
+                  dbModelName: "Model-B (DB)",
+                  previewRawValue: "85.5",
+                  status: "conflict",
+                  existingValues: [
+                    {
+                      valueRaw: "80.0*",
+                      source: "blog:2025",
+                      valueNote: "5-shot"
+                    }
+                  ]
+                },
+                {
+                  modelName: "Model A",
+                  dbModelName: "Model A",
+                  previewRawValue: "70.1",
+                  status: "match",
+                  existingValues: [
+                    {
+                      valueRaw: "70.1",
+                      source: "paper:2025",
+                      valueNote: null
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              previewBenchmarkKey: "Bench 1@@Type-C",
+              candidateBenchmarkId: 13,
+              previewTotal: 3,
+              modelOverlapCount: 0,
+              exactDuplicateCount: 0,
+              conflictCount: 0,
+              duplicateRate: 0
+            }
+          ]
+        });
+      }
+
+      return createJsonResponse(queuedPayloads.shift() ?? {});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const baseProps = buildProps();
+    await renderReady(
+      <AdminConsole
+        {...baseProps}
+        benchmarks={[
+          ...baseProps.benchmarks,
+          { id: 13, benchmarkName: "Bench-1 Zero", benchmarkType: "Type-C", modalities: ["Text"] }
+        ]}
+      />
+    );
+
+    await fillCsvText(user, "dummy");
+    await triggerPreview(user);
+
+    const matrixTable = await findMatrixPreviewTable();
+    const benchmarkInput = within(matrixTable).getByDisplayValue("Bench 1") as HTMLInputElement;
+    await user.click(benchmarkInput);
+
+    const overlapOption = (await screen.findByText(/Bench-1 \[Type-A\] \[11\]/)).closest('[role="option"]') as HTMLElement | null;
+    const zeroOption = (await screen.findByText(/Bench-1 Zero \[Type-C\] \[13\]/)).closest('[role="option"]') as HTMLElement | null;
+    if (!overlapOption || !zeroOption) {
+      throw new Error("Candidate options not found");
+    }
+
+    // 悬停在无重叠的候选项上，不应弹出明细浮层
+    await user.hover(zeroOption);
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    });
+    expect(document.querySelector('[data-benchmark-overlap-detail-popover="true"]')).toBeNull();
+
+    // 悬停在有重叠/冲突的候选项上，弹出明细浮层
+    await user.hover(overlapOption);
+    const popover = await screen.findByRole("tooltip", { name: /Bench-1 \[Type-A\] 重叠与冲突明细/ });
+    expect(within(popover).getByText("匹配 1")).toBeInTheDocument();
+    expect(within(popover).getByText("冲突 1")).toBeInTheDocument();
+    expect(within(popover).queryByText(/无库内记录|待新增/)).not.toBeInTheDocument();
+
+    const rows = Array.from(popover.querySelectorAll<HTMLTableRowElement>("tbody tr"));
+    expect(rows).toHaveLength(2);
+    // 冲突行优先，其次为匹配行，匹配行底色为浅绿
+    expect(rows[0]).toHaveAttribute("data-overlap-detail-status", "conflict");
+    expect(rows[1]).toHaveAttribute("data-overlap-detail-status", "match");
+    expect(rows[1].className).toContain("bg-emerald-500/10");
+
+    expect(within(rows[0]).getByText("Model B")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("库内: Model-B (DB)")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("85.5")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("80.0*")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("blog:2025")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("(5-shot)")).toBeInTheDocument();
+
+    expect(within(rows[1]).getByText("Model A")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("paper:2025")).toBeInTheDocument();
+
+    // 鼠标移入浮层内部仍保持打开；移出后关闭
+    await user.hover(popover);
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(screen.getByRole("tooltip", { name: /Bench-1 \[Type-A\] 重叠与冲突明细/ })).toBeInTheDocument();
+
+    await user.unhover(popover);
+    await waitFor(() => {
+      expect(document.querySelector('[data-benchmark-overlap-detail-popover="true"]')).toBeNull();
+    });
+  });
+
   test.each([
     { importedName: "Bench 1", targetName: "Bench-1", targetId: 11, modalities: ["Vision", "Audio"], expected: '"Vision,Audio"' },
     { importedName: "Bench 2", targetName: "Bench-2", targetId: 12, modalities: ["Text"], expected: "Text" },
