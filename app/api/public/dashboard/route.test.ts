@@ -208,14 +208,17 @@ describe("GET /api/public/dashboard", () => {
     expect(decodePublicDashboardSnapshot(await response.json())).toEqual(SNAPSHOT);
   });
 
-  test("边缘允许缓存，并带 stale-while-revalidate 兜住源站慢/冷启动", async () => {
+  test("Vercel 边缘保留 stale-while-revalidate 兜住冷启动，下游 CDN 不叠加第二层长 SWR", async () => {
     const response = await GET(new Request(DASHBOARD_URL));
     const cdn = response.headers.get("CDN-Cache-Control") ?? "";
+    const vercelCdn = response.headers.get("Vercel-CDN-Cache-Control") ?? "";
 
     // 回归保护：曾经是 s-maxage=0，等于每个访客都要打到函数（冷启动 1.4–2.4 s）
     expect(cdn).not.toMatch(/(?:^|[,;\s])s-maxage=0(?:[,;\s]|$)/);
     expect(cdn).toMatch(/s-maxage=\d+/);
-    expect(cdn).toContain("stale-while-revalidate=");
+    expect(cdn).not.toContain("stale-while-revalidate=");
+    expect(vercelCdn).toMatch(/s-maxage=\d+/);
+    expect(vercelCdn).toContain("stale-while-revalidate=");
     expect(response.headers.get("Cache-Control")).toContain("stale-while-revalidate=");
   });
 
