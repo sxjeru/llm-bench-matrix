@@ -1,4 +1,5 @@
-import { and, count, countDistinct, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, count, countDistinct, desc, eq, inArray, isNotNull, isNull, lte, not, or, sql } from "drizzle-orm";
+import { unionAll } from "drizzle-orm/pg-core";
 import { db } from "@/lib/db/client";
 import { benchmarkSourceMeta, benchmarkValues, benchmarks, models, providers, settings } from "@/lib/db/schema";
 import { normalizeProviderConfig } from "@/lib/provider-config";
@@ -40,20 +41,44 @@ export type DashboardRow = {
   valueNote: string | null;
   source: string | null;
   updatedAt: string;
+  /** 同槽位同源在库里的有效数值记录总数；仅在快照收敛时下发（> 1 时有意义） */
+  historyCount?: number;
 };
+
+export type CellHistoryEntry = {
+  recordId: number;
+  valueRaw: string;
+  valueNum: number | null;
+  valueNum2: number | null;
+  valueNote: string | null;
+  source: string | null;
+  benchTime: string;
+};
+
+const AA_CANONICAL_SOURCE = "text:Artificial Analysis";
+const AA_SOURCE_VALUES = [AA_CANONICAL_SOURCE, "Artificial Analysis"] as const;
+const MAX_CELL_HISTORY_ENTRIES = 500;
 
 const SOURCE_EMPTY_KEY = "__EMPTY__";
 const CACHE_VERSION_PROBE_TTL_MS = 5_000;
 const CACHE_STALE_IF_ERROR_MS = 30 * 60_000;
 const DEFAULT_MAX_DASHBOARD_ROWS = 100_000;
 
+const CELL_HISTORY_CACHE_MAX_ENTRIES = 1_000;
+
 const dashboardRowsStore = createVersionedCacheStore<DashboardRow[]>();
+const publicSnapshotRowsStore = createVersionedCacheStore<DashboardRow[]>();
+const cellHistoryStore = createVersionedCacheStore<CellHistoryEntry[] | null>({
+  maxEntries: CELL_HISTORY_CACHE_MAX_ENTRIES
+});
 const dashboardStatsStore = createVersionedCacheStore<DashboardStats>();
 const sourceOptionsStore = createVersionedCacheStore<string[]>();
 const modelParamsStore = createVersionedCacheStore<ModelParamsInfo[]>();
 
 registerCacheInvalidator(() => {
   invalidateVersionedCacheStore(dashboardRowsStore);
+  invalidateVersionedCacheStore(publicSnapshotRowsStore);
+  invalidateVersionedCacheStore(cellHistoryStore);
   invalidateVersionedCacheStore(dashboardStatsStore);
   invalidateVersionedCacheStore(sourceOptionsStore);
   invalidateVersionedCacheStore(modelParamsStore);
@@ -89,6 +114,90 @@ function resolveDashboardWhereClause(sourceFilter?: string | null) {
   }
 
   return and(baseFilter, eq(benchmarkValues.source, normalizedSourceFilter));
+}
+
+type RawDashboardQueryRow = {
+  id: number;
+  providerId: number;
+  providerName: string;
+  providerConfig: unknown;
+  modelName: string;
+  benchmarkName: string;
+  benchmarkType: string;
+  higherIsBetter: boolean;
+  benchmarkTypeOverride: string | null;
+  benchmarkCanonicalKey: string;
+  modalities: string[] | null;
+  modalitiesOverride: string[] | null;
+  benchTime: Date | string;
+  valueRaw: string;
+  valueNum: unknown;
+  valueNum2: unknown;
+  valueNote: string | null;
+  source: string | null;
+  updatedAt: Date | string;
+  historyCount?: number | null;
+};
+
+async function enrichDashboardRows(rows: RawDashboardQueryRow[]): Promise<DashboardRow[]> {
+  const providerIds = Array.from(new Set(rows.map((row) => {
+    const config = normalizeProviderConfig(row.providerConfig);
+    return typeof config.displayTargetProviderId === "number" ? config.displayTargetProviderId : -1;
+  }).filter((id) => id > 0)));
+
+  const displayTargetProviders = providerIds.length > 0
+    ? await db.select().from(providers).where(inArray(providers.id, providerIds))
+    : [];
+  const displayTargetProviderById = new Map(displayTargetProviders.map((provider) => [provider.id, provider]));
+
+  return rows.map((row) => {
+    const providerConfig = normalizeProviderConfig(row.providerConfig);
+    const displayTargetProvider = typeof providerConfig.displayTargetProviderId === "number"
+      ? displayTargetProviderById.get(providerConfig.displayTargetProviderId) ?? null
+      : null;
+    const displayTargetConfig = displayTargetProvider ? normalizeProviderConfig(displayTargetProvider.config) : null;
+    const resolvedProviderName = displayTargetProvider?.name ?? row.providerName;
+    const resolvedProviderDisplayName = displayTargetConfig?.displayName?.trim()
+      || providerConfig.displayName?.trim()
+      || displayTargetProvider?.name
+      || row.providerName;
+    const resolvedProviderBrandColor = displayTargetConfig?.branding?.color
+      ?? providerConfig.branding?.color
+      ?? null;
+    const benchTimeIso = row.benchTime instanceof Date
+      ? row.benchTime.toISOString()
+      : new Date(row.benchTime).toISOString();
+    const updatedAtIso = row.updatedAt instanceof Date
+      ? row.updatedAt.toISOString()
+      : new Date(row.updatedAt).toISOString();
+    const historyCount = typeof row.historyCount === "number" && row.historyCount > 1
+      ? row.historyCount
+      : undefined;
+
+    return {
+      id: row.id,
+      providerName: resolvedProviderName,
+      providerDisplayName: resolvedProviderDisplayName,
+      providerBrandColor: resolvedProviderBrandColor,
+      providerEntityId: displayTargetProvider?.id ?? row.providerId,
+      modelName: row.modelName,
+      benchmarkName: row.benchmarkName,
+      benchmarkType: row.benchmarkType,
+      sourceBenchmarkType: row.benchmarkTypeOverride,
+      higherIsBetter: row.higherIsBetter,
+      benchmarkCanonicalKey: row.benchmarkCanonicalKey,
+      modalities: row.modalities ?? [],
+      sourceModalities: row.modalitiesOverride,
+      benchTime: benchTimeIso,
+      valueRaw: row.valueRaw,
+      valueNum: toNullableNumber(row.valueNum),
+      valueNum2: toNullableNumber(row.valueNum2),
+      valueNote: row.valueNote,
+      source: row.source,
+      updatedAt: updatedAtIso,
+      ...(historyCount !== undefined ? { historyCount } : {})
+    };
+  });
 }
 
 async function loadDashboardRows(limit: number, sourceFilter: string | null): Promise<DashboardRow[]> {
@@ -132,55 +241,231 @@ async function loadDashboardRows(limit: number, sourceFilter: string | null): Pr
     .limit(limit);
 
   const rows = await baseQuery;
+  return enrichDashboardRows(rows);
+}
 
-  const providerIds = Array.from(new Set(rows.map((row) => {
-    const config = normalizeProviderConfig(row.providerConfig);
-    return typeof config.displayTargetProviderId === "number" ? config.displayTargetProviderId : -1;
-  }).filter((id) => id > 0)));
+/**
+ * 公开快照专用的行查询：
+ * - 非 AA 来源（需中位数聚合）与 AA 复合指数（需版本断代与散点快照）保留完整历史；
+ * - AA 非复合指数（Performance、Cost 及单项评测）在数据库侧按 (model, benchmark, source) 收敛为最新 1 条，
+ *   并附带有效历史条数 `historyCount`，避免首屏搬运数万条动态测速/成本历史。
+ */
+async function loadPublicSnapshotRows(): Promise<DashboardRow[]> {
+  const activeEntityFilter = and(isNull(models.mergedIntoModelId), isNull(benchmarks.mergedIntoBenchmarkId));
+  const isAaSource = inArray(benchmarkValues.source, [...AA_SOURCE_VALUES]);
+  // 与 lib/aa-index-revisions.ts 的 isAaMajorIndexBenchmark 保持同源规则
+  const isAaMajorIndexSql = sql<boolean>`(
+    btrim(${benchmarks.benchmarkName}) IN ('AA Intelligence Index', 'AA Coding Index', 'AA Agentic Index', 'AA Math Index')
+    OR (
+      btrim(${benchmarks.benchmarkName}) ~* '^AA[[:space:]].+ Index$'
+      AND btrim(${benchmarks.benchmarkName}) !~* 'omniscience'
+    )
+  )`;
 
-  const displayTargetProviders = providerIds.length > 0
-    ? await db.select().from(providers).where(inArray(providers.id, providerIds))
-    : [];
-  const displayTargetProviderById = new Map(displayTargetProviders.map((provider) => [provider.id, provider]));
+  const sharedSnapshotColumns = {
+    id: benchmarkValues.id,
+    providerId: sql<number>`${providers.id}`.as("provider_id"),
+    providerName: providers.name,
+    providerConfig: providers.config,
+    modelName: models.modelName,
+    benchmarkName: benchmarks.benchmarkName,
+    benchmarkType: sql<string>`${benchmarks.benchmarkType}`.as("snapshot_benchmark_type"),
+    higherIsBetter: benchmarks.higherIsBetter,
+    benchmarkTypeOverride: sql<string | null>`${benchmarkSourceMeta.benchmarkType}`.as("benchmark_type_override"),
+    benchmarkCanonicalKey: benchmarks.canonicalKey,
+    modalities: sql<string[]>`${benchmarks.modalities}`.as("snapshot_modalities"),
+    modalitiesOverride: sql<string[] | null>`${benchmarkSourceMeta.modalities}`.as("modalities_override"),
+    benchTime: benchmarkValues.benchTime,
+    valueRaw: benchmarkValues.valueRaw,
+    valueNum: benchmarkValues.valueNum,
+    valueNum2: benchmarkValues.valueNum2,
+    valueNote: benchmarkValues.valueNote,
+    source: sql<string | null>`CASE WHEN btrim(${benchmarkValues.source}) IN ('text:Artificial Analysis', 'Artificial Analysis') THEN 'text:Artificial Analysis' ELSE ${benchmarkValues.source} END`.as("snapshot_source"),
+    updatedAt: sql<Date>`${benchmarkValues.createdAt}`.as("snapshot_updated_at")
+  };
 
-  return rows.map((row) => {
-    const providerConfig = normalizeProviderConfig(row.providerConfig);
-    const displayTargetProvider = typeof providerConfig.displayTargetProviderId === "number"
-      ? displayTargetProviderById.get(providerConfig.displayTargetProviderId) ?? null
-      : null;
-    const displayTargetConfig = displayTargetProvider ? normalizeProviderConfig(displayTargetProvider.config) : null;
-    const resolvedProviderName = displayTargetProvider?.name ?? row.providerName;
-    const resolvedProviderDisplayName = displayTargetConfig?.displayName?.trim()
-      || providerConfig.displayName?.trim()
-      || displayTargetProvider?.name
-      || row.providerName;
-    const resolvedProviderBrandColor = displayTargetConfig?.branding?.color
-      ?? providerConfig.branding?.color
-      ?? null;
+  const fullHistoryBranch = db
+    .select({
+      ...sharedSnapshotColumns,
+      historyCount: sql<number>`1`.as("history_count")
+    })
+    .from(benchmarkValues)
+    .innerJoin(models, eq(benchmarkValues.modelId, models.id))
+    .innerJoin(providers, eq(models.providerId, providers.id))
+    .innerJoin(benchmarks, eq(benchmarkValues.benchmarkId, benchmarks.id))
+    .leftJoin(
+      benchmarkSourceMeta,
+      and(
+        eq(benchmarkSourceMeta.benchmarkId, benchmarks.id),
+        eq(benchmarkSourceMeta.source, benchmarkValues.source)
+      )
+    )
+    .where(
+      and(
+        activeEntityFilter,
+        or(isNull(benchmarkValues.source), not(isAaSource), isAaMajorIndexSql)
+      )
+    );
 
-    return {
-      id: row.id,
-      providerName: resolvedProviderName,
-      providerDisplayName: resolvedProviderDisplayName,
-      providerBrandColor: resolvedProviderBrandColor,
-      providerEntityId: displayTargetProvider?.id ?? row.providerId,
-      modelName: row.modelName,
-      benchmarkName: row.benchmarkName,
-      benchmarkType: row.benchmarkType,
-      sourceBenchmarkType: row.benchmarkTypeOverride,
-      higherIsBetter: row.higherIsBetter,
-      benchmarkCanonicalKey: row.benchmarkCanonicalKey,
-      modalities: row.modalities ?? [],
-      sourceModalities: row.modalitiesOverride,
-      benchTime: row.benchTime.toISOString(),
-      valueRaw: row.valueRaw,
-      valueNum: toNullableNumber(row.valueNum),
-      valueNum2: toNullableNumber(row.valueNum2),
-      valueNote: row.valueNote,
-      source: row.source,
-      updatedAt: row.updatedAt.toISOString()
-    };
-  });
+  // 已限定在 isAaSource 分支内，按 (model_id, benchmark_id) 分区，统一合并两种 AA source 历史写法
+  const aaCollapsedSubquery = db
+    .select({
+      ...sharedSnapshotColumns,
+      rn: sql<number>`row_number() over (partition by ${benchmarkValues.modelId}, ${benchmarkValues.benchmarkId} order by ${benchmarkValues.benchTime} desc, ${benchmarkValues.id} desc)`.as("rn"),
+      historyCount: sql<number>`count(${benchmarkValues.valueNum}) over (partition by ${benchmarkValues.modelId}, ${benchmarkValues.benchmarkId})::int`.as("history_count")
+    })
+    .from(benchmarkValues)
+    .innerJoin(models, eq(benchmarkValues.modelId, models.id))
+    .innerJoin(providers, eq(models.providerId, providers.id))
+    .innerJoin(benchmarks, eq(benchmarkValues.benchmarkId, benchmarks.id))
+    .leftJoin(
+      benchmarkSourceMeta,
+      and(
+        eq(benchmarkSourceMeta.benchmarkId, benchmarks.id),
+        eq(benchmarkSourceMeta.source, benchmarkValues.source)
+      )
+    )
+    .where(and(activeEntityFilter, isAaSource, not(isAaMajorIndexSql)))
+    .as("aa_non_major_ranked");
+
+  const collapsedAaBranch = db
+    .select({
+      id: aaCollapsedSubquery.id,
+      providerId: aaCollapsedSubquery.providerId,
+      providerName: aaCollapsedSubquery.providerName,
+      providerConfig: aaCollapsedSubquery.providerConfig,
+      modelName: aaCollapsedSubquery.modelName,
+      benchmarkName: aaCollapsedSubquery.benchmarkName,
+      benchmarkType: aaCollapsedSubquery.benchmarkType,
+      higherIsBetter: aaCollapsedSubquery.higherIsBetter,
+      benchmarkTypeOverride: aaCollapsedSubquery.benchmarkTypeOverride,
+      benchmarkCanonicalKey: aaCollapsedSubquery.benchmarkCanonicalKey,
+      modalities: aaCollapsedSubquery.modalities,
+      modalitiesOverride: aaCollapsedSubquery.modalitiesOverride,
+      benchTime: aaCollapsedSubquery.benchTime,
+      valueRaw: aaCollapsedSubquery.valueRaw,
+      valueNum: aaCollapsedSubquery.valueNum,
+      valueNum2: aaCollapsedSubquery.valueNum2,
+      valueNote: aaCollapsedSubquery.valueNote,
+      source: aaCollapsedSubquery.source,
+      updatedAt: aaCollapsedSubquery.updatedAt,
+      historyCount: aaCollapsedSubquery.historyCount
+    })
+    .from(aaCollapsedSubquery)
+    .where(eq(aaCollapsedSubquery.rn, 1));
+
+  const rows = await unionAll(fullHistoryBranch, collapsedAaBranch)
+    .orderBy(desc(sql`bench_time`), desc(sql`id`))
+    .limit(DEFAULT_MAX_DASHBOARD_ROWS);
+
+  return enrichDashboardRows(rows);
+}
+
+export async function getPublicSnapshotRows(forceVersion?: string): Promise<DashboardRow[]> {
+  return withVersionedCache(
+    publicSnapshotRowsStore,
+    "all",
+    {
+      versionProbeTtlMs: CACHE_VERSION_PROBE_TTL_MS,
+      staleIfErrorMs: CACHE_STALE_IF_ERROR_MS,
+      getVersion: getDashboardCacheVersion,
+      loader: async (version) => {
+        const rows = await loadPublicSnapshotRows();
+        const current = await getCacheVersions({ fresh: true });
+        if (current.dashboard !== version) throw new CacheVersionChangedError(current);
+        return rows;
+      },
+      forceVersion
+    }
+  );
+}
+
+async function loadCellHistoryByRecordId(recordId: number): Promise<CellHistoryEntry[] | null> {
+  const [anchor] = await db
+    .select({
+      modelId: benchmarkValues.modelId,
+      benchmarkId: benchmarkValues.benchmarkId,
+      source: benchmarkValues.source,
+      benchTime: benchmarkValues.benchTime
+    })
+    .from(benchmarkValues)
+    .innerJoin(models, eq(benchmarkValues.modelId, models.id))
+    .innerJoin(benchmarks, eq(benchmarkValues.benchmarkId, benchmarks.id))
+    .where(
+      and(
+        eq(benchmarkValues.id, recordId),
+        isNull(models.mergedIntoModelId),
+        isNull(benchmarks.mergedIntoBenchmarkId)
+      )
+    )
+    .limit(1);
+
+  if (!anchor) return null;
+
+  const trimmedSource = anchor.source?.trim() ?? "";
+  const isAaAnchor = (AA_SOURCE_VALUES as readonly string[]).includes(trimmedSource);
+  const sourceCondition = isAaAnchor
+    ? inArray(benchmarkValues.source, [...AA_SOURCE_VALUES])
+    : trimmedSource.length > 0
+      ? eq(benchmarkValues.source, anchor.source!)
+      : or(isNull(benchmarkValues.source), eq(benchmarkValues.source, ""));
+
+  const rows = await db
+    .select({
+      recordId: benchmarkValues.id,
+      benchTime: benchmarkValues.benchTime,
+      valueRaw: benchmarkValues.valueRaw,
+      valueNum: benchmarkValues.valueNum,
+      valueNum2: benchmarkValues.valueNum2,
+      valueNote: benchmarkValues.valueNote,
+      source: benchmarkValues.source
+    })
+    .from(benchmarkValues)
+    .where(
+      and(
+        eq(benchmarkValues.modelId, anchor.modelId),
+        eq(benchmarkValues.benchmarkId, anchor.benchmarkId),
+        isNotNull(benchmarkValues.valueNum),
+        ...(anchor.benchTime instanceof Date ? [lte(benchmarkValues.benchTime, anchor.benchTime)] : []),
+        sourceCondition
+      )
+    )
+    .orderBy(desc(benchmarkValues.benchTime), desc(benchmarkValues.id))
+    .limit(MAX_CELL_HISTORY_ENTRIES);
+
+  rows.reverse();
+
+  return rows.map((row) => ({
+    recordId: row.recordId,
+    valueRaw: row.valueRaw,
+    valueNum: toNullableNumber(row.valueNum),
+    valueNum2: toNullableNumber(row.valueNum2),
+    valueNote: row.valueNote,
+    source: isAaAnchor ? AA_CANONICAL_SOURCE : row.source,
+    benchTime: row.benchTime.toISOString()
+  }));
+}
+
+export async function getCellHistoryByRecordId(
+  recordId: number,
+  forceVersion?: string
+): Promise<CellHistoryEntry[] | null> {
+  return withVersionedCache(
+    cellHistoryStore,
+    String(recordId),
+    {
+      versionProbeTtlMs: CACHE_VERSION_PROBE_TTL_MS,
+      staleIfErrorMs: CACHE_STALE_IF_ERROR_MS,
+      getVersion: getDashboardCacheVersion,
+      loader: async (version) => {
+        const entries = await loadCellHistoryByRecordId(recordId);
+        const current = await getCacheVersions({ fresh: true });
+        if (current.dashboard !== version) throw new CacheVersionChangedError(current);
+        return entries;
+      },
+      forceVersion
+    }
+  );
 }
 
 export async function getDashboardRows(

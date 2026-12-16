@@ -25,7 +25,9 @@ const CellTrendPanel = dynamic(
 );
 import {
   buildCellTrendData,
+  buildCellTrendDataFromEntries,
   getCellTrendPopoverPosition,
+  getLazyTrendSourceTarget,
   isCellTrendEligible,
   type CellTrendPopoverPosition
 } from "./benchmark-matrix/cell-trend";
@@ -89,6 +91,7 @@ import {
 import { useSharedMatrixDerived } from "./dashboard-provider";
 import { useMatrixSourceTabs } from "./benchmark-matrix/source-tabs";
 import {
+  type MatrixCellEntry,
   type MatrixInputRow,
   type RowSortColumn,
   type RowSortMode,
@@ -334,6 +337,20 @@ export function BenchmarkMatrix({
     modelName: string;
   } | null>(null);
   const [trendPopoverPosition, setTrendPopoverPosition] = useState<CellTrendPopoverPosition | null>(null);
+  const [remoteTrendCache, setRemoteTrendCache] = useState<Record<number, {
+    entries: MatrixCellEntry[];
+    rowsRef: MatrixInputRow[];
+    allRowsRef: MatrixInputRow[];
+    historyCount: number;
+  }>>({});
+  const [remoteTrendRetryAttempt, setRemoteTrendRetryAttempt] = useState<{
+    recordId: number;
+    attempt: number;
+  } | null>(null);
+  const [remoteTrendError, setRemoteTrendError] = useState<{
+    recordId: number;
+    errorMessage: string;
+  } | null>(null);
   const [temporarilyHiddenRowKeys, setTemporarilyHiddenRowKeys] = useState<string[]>([]);
   const [rowPresenceFilterModel, setRowPresenceFilterModel] = useState<string | null>(null);
   const [compareModelOrder, setCompareModelOrder] = useState<string[]>([]);
@@ -1363,24 +1380,103 @@ export function BenchmarkMatrix({
     setRankingPopoverPosition((prev) => prev ? { ...prev, top: nextTop } : prev);
   }, [activeRankingData, rankingPopoverPosition]);
 
-  const activeTrendData = useMemo(() => {
+  const activeTrendContext = useMemo(() => {
     if (!expandedTrendCellKey) return null;
     if (!modelColumns.includes(expandedTrendCellKey.modelName)) return null;
     const row = displayMatrixRows.find((r) => r.rowKey === expandedTrendCellKey.rowKey);
     if (!row) return null;
     const cell = row.cells.get(expandedTrendCellKey.modelName);
     if (!cell) return null;
-    return buildCellTrendData(row, expandedTrendCellKey.modelName, cell, activeSource);
-  }, [activeSource, displayMatrixRows, expandedTrendCellKey, modelColumns]);
+
+    const localTrend = buildCellTrendData(row, expandedTrendCellKey.modelName, cell, activeSource);
+    if (localTrend) {
+      return {
+        row,
+        modelName: expandedTrendCellKey.modelName,
+        trend: localTrend,
+        lazyTarget: null,
+        cachedEntries: undefined
+      };
+    }
+
+    const lazyTarget = getLazyTrendSourceTarget(cell, activeSource, row.benchmark);
+    if (!lazyTarget) return null;
+
+    const cachedRecord = remoteTrendCache[lazyTarget.recordId];
+    const cachedEntries = cachedRecord
+      && cachedRecord.rowsRef === rows
+      && cachedRecord.allRowsRef === allRows
+      && cachedRecord.historyCount === lazyTarget.count
+      ? cachedRecord.entries
+      : undefined;
+    const remoteTrend = cachedEntries
+      ? buildCellTrendDataFromEntries(row, expandedTrendCellKey.modelName, cachedEntries, lazyTarget.source)
+      : null;
+
+    return {
+      row,
+      modelName: expandedTrendCellKey.modelName,
+      trend: remoteTrend,
+      lazyTarget,
+      cachedEntries
+    };
+  }, [activeSource, allRows, displayMatrixRows, expandedTrendCellKey, modelColumns, remoteTrendCache, rows]);
+
+  const activeTrendData = activeTrendContext?.trend ?? null;
+  const activeLazyRecordId = activeTrendContext?.lazyTarget?.recordId ?? null;
+  const activeLazyHistoryCount = activeTrendContext?.lazyTarget?.count ?? 0;
+  const activeCachedEntries = activeTrendContext?.cachedEntries;
+  const activeTrendAttempt =
+    remoteTrendRetryAttempt?.recordId === activeLazyRecordId ? remoteTrendRetryAttempt.attempt : 0;
+  const isActiveLazyError = activeLazyRecordId !== null && remoteTrendError?.recordId === activeLazyRecordId;
+  const isLazyTrendLoading = !activeTrendData && activeLazyRecordId !== null && activeCachedEntries === undefined && !isActiveLazyError;
+
+  useEffect(() => {
+    if (!activeLazyRecordId || activeCachedEntries !== undefined) return;
+
+    const controller = new AbortController();
+
+    fetch(`/api/public/records/cell-history?recordId=${activeLazyRecordId}`, {
+      signal: controller.signal
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`加载历史趋势失败 (${response.status})`);
+        }
+        const payload = (await response.json()) as { entries?: MatrixCellEntry[] };
+        const entries = Array.isArray(payload.entries) ? payload.entries : [];
+        if (!controller.signal.aborted) {
+          setRemoteTrendCache((prev) => ({
+            ...prev,
+            [activeLazyRecordId]: {
+              entries,
+              rowsRef: rows,
+              allRowsRef: allRows,
+              historyCount: activeLazyHistoryCount
+            }
+          }));
+          setRemoteTrendError((prev) => (prev?.recordId === activeLazyRecordId ? null : prev));
+        }
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        setRemoteTrendError({
+          recordId: activeLazyRecordId,
+          errorMessage: error instanceof Error ? error.message : "加载历史趋势失败"
+        });
+      });
+
+    return () => controller.abort();
+  }, [activeCachedEntries, activeLazyHistoryCount, activeLazyRecordId, activeTrendAttempt, allRows, rows]);
 
   useEffect(() => {
     if (!expandedTrendCellKey) return;
-    if (activeTrendData) return;
+    if (activeTrendContext) return;
     enqueueStateUpdate(() => {
       setExpandedTrendCellKey(null);
       setTrendPopoverPosition(null);
     });
-  }, [activeTrendData, expandedTrendCellKey]);
+  }, [activeTrendContext, expandedTrendCellKey]);
 
   useEffect(() => {
     if (!expandedTrendCellKey) return;
@@ -1405,7 +1501,7 @@ export function BenchmarkMatrix({
   }, [activeSource, expandedTrendCellKey]);
 
   useLayoutEffect(() => {
-    if (!activeTrendData || !trendPopoverPosition || !trendPopoverRef.current) return;
+    if (!activeTrendContext || !trendPopoverPosition || !trendPopoverRef.current) return;
 
     const rect = trendPopoverRef.current.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return;
@@ -1421,7 +1517,7 @@ export function BenchmarkMatrix({
     if (Math.abs(nextTop - trendPopoverPosition.top) < 1) return;
 
     setTrendPopoverPosition((prev) => (prev ? { ...prev, top: nextTop } : prev));
-  }, [activeTrendData, trendPopoverPosition]);
+  }, [activeTrendContext, activeTrendData, trendPopoverPosition]);
 
   const compareModelSet = useMemo(() => new Set(compareModelOrder), [compareModelOrder]);
   const compareBaselineModelName = compareModelOrder[0] ?? null;
@@ -2842,6 +2938,7 @@ export function BenchmarkMatrix({
                                 setTrendPopoverPosition(isSame ? null : nextPosition);
                                 return isSame ? null : { rowKey, modelName: model.modelName };
                               });
+                              setRemoteTrendError(null);
                               setExpandedRankingRowKey(null);
                               setRankingPopoverPosition(null);
                               hideCellTooltip(true);
@@ -2858,6 +2955,7 @@ export function BenchmarkMatrix({
                                   setTrendPopoverPosition(isSame ? null : nextPosition);
                                   return isSame ? null : { rowKey, modelName: model.modelName };
                                 });
+                                setRemoteTrendError(null);
                                 setExpandedRankingRowKey(null);
                                 setRankingPopoverPosition(null);
                                 hideCellTooltip(true);
@@ -2866,12 +2964,16 @@ export function BenchmarkMatrix({
                             } : undefined}
                             onMouseEnter={(event) => {
                               const rect = event.currentTarget.getBoundingClientRect();
+                              const lazyTarget = isTrendEligible
+                                ? getLazyTrendSourceTarget(cell, activeSource, matrixRow.benchmark)
+                                : null;
                               showCellTooltip({
                                 x: rect.left + rect.width / 2,
                                 y: rect.top - 6,
                                 entries: tooltipEntries,
                                 note: noteText.length > 0 ? noteText : null,
-                                targetHeight: rect.height
+                                targetHeight: rect.height,
+                                lazyHistoryCount: lazyTarget?.count ?? null
                               });
                             }}
                             onMouseLeave={() => hideCellTooltip()}
@@ -3130,7 +3232,7 @@ export function BenchmarkMatrix({
         </div>
       ) : null}
 
-      {activeTrendData && trendPopoverPosition ? (
+      {activeTrendContext && trendPopoverPosition ? (
         <div
           className="fixed inset-0 z-[130] bg-transparent"
           onMouseDown={() => {
@@ -3151,9 +3253,26 @@ export function BenchmarkMatrix({
             <CellTrendPanel
               trend={activeTrendData}
               placement={trendPopoverPosition.placement}
+              loading={isLazyTrendLoading}
+              error={!activeTrendData && isActiveLazyError ? remoteTrendError.errorMessage : null}
+              totalHistoryCount={activeLazyHistoryCount > 0 ? activeLazyHistoryCount : undefined}
+              meta={{
+                benchmark: activeTrendContext.row.benchmark,
+                category: activeTrendContext.row.category,
+                modelName: activeTrendContext.modelName,
+                higherIsBetter: activeTrendContext.row.higherIsBetter
+              }}
+              onRetry={activeLazyRecordId ? () => {
+                setRemoteTrendError((prev) => (prev?.recordId === activeLazyRecordId ? null : prev));
+                setRemoteTrendRetryAttempt({
+                  recordId: activeLazyRecordId,
+                  attempt: activeTrendAttempt + 1
+                });
+              } : undefined}
               onClose={() => {
                 setExpandedTrendCellKey(null);
                 setTrendPopoverPosition(null);
+                setRemoteTrendError(null);
               }}
             />
           </div>

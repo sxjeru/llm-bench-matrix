@@ -78,6 +78,7 @@ import {
   type GroupBatchesOptions,
   type LatestAaRevisionResolution
 } from "@/lib/aa-index-revisions";
+import { getLazyTrendSourceTargetFromEntries } from "./cell-trend";
 
 export type SourceOption = { key: string; label: string };
 
@@ -1221,9 +1222,12 @@ export function buildMatrixRows(
         valueNum2: row.valueNum2 ?? null,
         valueNote: row.valueNote ?? null,
         source: row.source ?? null,
-        benchTime: row.benchTime
+        benchTime: row.benchTime,
+        ...(typeof row.historyCount === "number" && row.historyCount > 1 ? { historyCount: row.historyCount } : {})
       };
       const noteText = (row.valueNote ?? "").trim();
+      const hasRemoteHistory =
+        getLazyTrendSourceTargetFromEntries([initialEntry], activeSource, matrixRow.benchmark) !== null;
 
       matrixRow.cells.set(row.modelName, {
         valueRaw: row.valueRaw,
@@ -1238,8 +1242,8 @@ export function buildMatrixRows(
         noteText,
         displayValue: getMatrixCellDisplayValue(row.valueNum, row.valueNum2 ?? null, row.valueRaw, row.valueNote ?? null),
         hasMeaningfulMultipleValues: false,
-        hasMultipleActiveSourceValues: false,
-        shouldShowQuestionMark: noteText.length > 0 && noteText.toLowerCase() !== "x"
+        hasMultipleActiveSourceValues: activeSource !== SOURCE_ALL && hasRemoteHistory,
+        shouldShowQuestionMark: hasRemoteHistory || (noteText.length > 0 && noteText.toLowerCase() !== "x")
       });
     } else {
       const existingCell = matrixRow.cells.get(row.modelName)!;
@@ -1250,7 +1254,8 @@ export function buildMatrixRows(
         valueNum2: row.valueNum2 ?? null,
         valueNote: row.valueNote ?? null,
         source: row.source ?? null,
-        benchTime: row.benchTime
+        benchTime: row.benchTime,
+        ...(typeof row.historyCount === "number" && row.historyCount > 1 ? { historyCount: row.historyCount } : {})
       });
       existingCell.hasMultipleValues = existingCell.allEntries.length > 1;
 
@@ -1292,9 +1297,16 @@ export function buildMatrixRows(
         const uniqueEntries = Array.from(uniqueEntriesMap.values());
         const valueIdentitySet = new Set(uniqueEntries.map((entry) => getMatrixCellValueIdentity(entry)));
         const hasMeaningfulMultipleValues = uniqueEntries.length > 1 && valueIdentitySet.size > 1;
-        // uniqueEntries 已按「source + 值」去重，当前 source 仍剩多条即代表该 source 内部存在不同取值
-        const hasMultipleActiveSourceValues = activeSource !== SOURCE_ALL
-          && uniqueEntries.filter((entry) => getSourceKey(entry.source) === activeSource).length > 1;
+        const activeSourceHasRemoteHistory =
+          getLazyTrendSourceTargetFromEntries(uniqueEntries, activeSource, matrixRow.benchmark) !== null;
+        // uniqueEntries 已按「source + 值」去重，当前 source 仍剩多条（或库里存在同源多条按需历史）即代表该 source 内部存在多条记录
+        const activeSourceEntries = activeSource !== SOURCE_ALL
+          ? uniqueEntries.filter((entry) => getSourceKey(entry.source) === activeSource)
+          : [];
+        const hasMultipleActiveSourceValues = activeSource !== SOURCE_ALL && (
+          activeSourceEntries.length > 1
+          || activeSourceHasRemoteHistory
+        );
 
         if (aaLatestEntriesByModel) {
           const latestEntry = aaLatestEntriesByModel.get(modelName);
@@ -1345,7 +1357,12 @@ export function buildMatrixRows(
         }
 
         if (cell.allEntries.length === 1) {
-          finalizedCells.set(modelName, cell);
+          finalizedCells.set(
+            modelName,
+            cell.hasMultipleActiveSourceValues === hasMultipleActiveSourceValues
+              ? cell
+              : { ...cell, hasMultipleActiveSourceValues }
+          );
           return;
         }
 
@@ -1389,7 +1406,7 @@ export function buildMatrixRows(
           displayValue: getMatrixCellDisplayValue(effectiveValueNum, effectiveValueNum2, effectiveValueRaw, effectiveValueNote),
           hasMeaningfulMultipleValues,
           hasMultipleActiveSourceValues,
-          shouldShowQuestionMark: hasMeaningfulMultipleValues || (noteText.length > 0 && noteText.toLowerCase() !== "x")
+          shouldShowQuestionMark: hasMeaningfulMultipleValues || activeSourceHasRemoteHistory || (noteText.length > 0 && noteText.toLowerCase() !== "x")
         });
       });
 

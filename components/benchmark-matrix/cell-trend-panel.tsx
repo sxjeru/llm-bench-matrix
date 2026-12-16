@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { X, TrendingUp, TrendingDown, Minus } from "lucide-react";
 import {
   CartesianGrid,
@@ -15,13 +15,32 @@ import { calculateVisibleTickIndices, type CellTrendData } from "./cell-trend";
 import { formatComparisonDeltaValue, formatLocalDateLabel, formatValueNumForDisplay } from "./formatters";
 
 export type CellTrendPanelProps = {
-  trend: CellTrendData;
+  trend: CellTrendData | null;
   placement: "above" | "below";
   onClose: () => void;
+  loading?: boolean;
+  error?: string | null;
+  totalHistoryCount?: number;
+  onRetry?: () => void;
+  meta?: {
+    benchmark: string;
+    category: string;
+    modelName: string;
+    higherIsBetter: boolean;
+  };
 };
 
-export function CellTrendPanel({ trend, placement, onClose }: CellTrendPanelProps) {
-  const chartHostRef = useRef<HTMLDivElement | null>(null);
+export function CellTrendPanel({
+  trend,
+  placement,
+  onClose,
+  loading = false,
+  error = null,
+  totalHistoryCount,
+  onRetry,
+  meta
+}: CellTrendPanelProps) {
+  const [chartHostNode, setChartHostNode] = useState<HTMLDivElement | null>(null);
   const [chartWidth, setChartWidth] = useState(0);
 
   // 监听 ESC 键关闭
@@ -36,13 +55,12 @@ export function CellTrendPanel({ trend, placement, onClose }: CellTrendPanelProp
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
-  // 容器尺寸测量（与现有 charts.tsx 一致的 ResizeObserver 显式尺寸模式）
+  // 容器尺寸测量：在 chartHostNode 实际挂载时绑定（兼容懒加载时先显示 loading 再渲染图表的切换）
   useEffect(() => {
-    const node = chartHostRef.current;
-    if (!node) return;
+    if (!chartHostNode) return;
 
     const measure = () => {
-      const nextWidth = Math.floor(node.getBoundingClientRect().width);
+      const nextWidth = Math.floor(chartHostNode.getBoundingClientRect().width);
       setChartWidth((curr) => (curr === nextWidth ? curr : nextWidth));
     };
 
@@ -54,9 +72,86 @@ export function CellTrendPanel({ trend, placement, onClose }: CellTrendPanelProp
     }
 
     const observer = new ResizeObserver(measure);
-    observer.observe(node);
+    observer.observe(chartHostNode);
     return () => observer.disconnect();
-  }, []);
+  }, [chartHostNode]);
+
+  const headerBenchmark = trend?.benchmark ?? meta?.benchmark ?? "";
+  const headerCategory = trend?.category ?? meta?.category ?? "";
+  const headerModelName = trend?.modelName ?? meta?.modelName ?? "";
+  const headerHigherIsBetter = trend?.higherIsBetter ?? meta?.higherIsBetter ?? true;
+
+  if (!trend) {
+    return (
+      <div
+        data-cell-trend-panel={headerBenchmark}
+        data-trend-model={headerModelName}
+        className="w-full"
+        onMouseDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div
+          className="flex w-full flex-col gap-2.5 rounded-lg border border-slate-500/35 bg-slate-950/95 p-3.5 shadow-2xl backdrop-blur"
+          data-placement={placement}
+        >
+          <div className="flex items-start justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="truncate text-sm font-bold text-slate-100" title={headerBenchmark}>
+                  {headerBenchmark}
+                </span>
+                <span className="text-slate-500">·</span>
+                <span className="truncate text-sm font-semibold text-sky-200" title={headerModelName}>
+                  {headerModelName}
+                </span>
+              </div>
+              <div className="mt-1 flex items-center gap-2 text-xs text-slate-400">
+                <span>分类: {headerCategory}</span>
+                <span className="text-slate-600">·</span>
+                {headerHigherIsBetter ? (
+                  <span className="inline-flex items-center text-[11px] font-medium text-slate-400">
+                    ↑ 越高越好
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center text-[11px] font-medium text-sky-400">
+                    ↓ 越低越好
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="cell-trend-button ranking-popover-button inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-600/50 bg-slate-900/80 text-slate-300 transition hover:bg-slate-800 hover:text-slate-50"
+              onClick={onClose}
+              aria-label="关闭趋势浮窗"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-md border border-slate-800/80 bg-slate-900/40 px-4 py-6 text-xs text-slate-300">
+            {error ? (
+              <>
+                <span className="text-rose-300">{error}</span>
+                {onRetry ? (
+                  <button
+                    type="button"
+                    className="rounded border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-100 hover:bg-slate-700"
+                    onClick={onRetry}
+                  >
+                    重试加载
+                  </button>
+                ) : null}
+              </>
+            ) : (
+              <span>{loading ? "正在按需加载历史趋势…" : "暂无可绘制的历史趋势"}</span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // 检查是否跨年份
   const firstYear = new Date(trend.firstPoint.timestamp).getFullYear();
@@ -195,8 +290,17 @@ export function CellTrendPanel({ trend, placement, onClose }: CellTrendPanelProp
           <div className="flex flex-col justify-between rounded-md border border-slate-800 bg-slate-900/60 p-2">
             <div>
               <div className="text-[10px] text-slate-400">总变化量 (Δ)</div>
-              <div className="truncate text-[10px] text-slate-500">
-                共 {trend.points.length} 条记录
+              <div
+                className="truncate text-[10px] text-slate-500"
+                title={
+                  typeof totalHistoryCount === "number" && totalHistoryCount > trend.points.length
+                    ? `库内共 ${totalHistoryCount} 条历史记录，图表展示最近 ${trend.points.length} 条`
+                    : undefined
+                }
+              >
+                {typeof totalHistoryCount === "number" && totalHistoryCount > trend.points.length
+                  ? `近 ${trend.points.length} / 共 ${totalHistoryCount} 条`
+                  : `共 ${trend.points.length} 条记录`}
               </div>
             </div>
             <div className={`mt-1 flex items-center gap-1 text-sm font-bold ${deltaColorClass}`}>
@@ -226,7 +330,7 @@ export function CellTrendPanel({ trend, placement, onClose }: CellTrendPanelProp
 
         {/* 折线图区域 */}
         <div className="cell-trend-chart-surface rounded-md border border-slate-800/80 bg-slate-900/40 px-2.5 pt-2 pb-1.5 [&_:focus]:outline-none">
-          <div ref={chartHostRef} className="h-[205px] w-full min-w-0">
+          <div ref={setChartHostNode} className="h-[205px] w-full min-w-0">
             <LineChart
               width={effectiveWidth}
               height={205}

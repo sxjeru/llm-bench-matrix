@@ -1,11 +1,14 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { flushQueuedStateUpdates, renderReady } from "@/tests/flush-microtasks";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { BenchmarkMatrix } from "@/components/benchmark-matrix";
+import { buildMatrixRows } from "@/components/benchmark-matrix/selectors";
+import { CellTrendPanel } from "@/components/benchmark-matrix/cell-trend-panel";
 import {
   buildCellTrendData,
   getCellTrendPopoverPosition,
+  getLazyTrendSourceTarget,
   calculateVisibleTickIndices,
   ESTIMATED_TREND_POPOVER_HEIGHT,
   isCellTrendEligible
@@ -750,6 +753,401 @@ describe("BenchmarkMatrix question mark trend chart interaction", () => {
     expect(panel).not.toBeNull();
     expect(panel).toHaveTextContent("0.001");
     expect(panel).toHaveTextContent("0"); // delta is 0
+  });
+
+  test("lazy history cell shows compact tooltip hint and fetches cell-history on click with client caching", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        entries: [
+          {
+            recordId: 901,
+            valueRaw: "12.0",
+            valueNum: 12,
+            valueNum2: null,
+            valueNote: null,
+            source: "text:Artificial Analysis",
+            benchTime: "2026-11-01T00:00:00.000Z"
+          },
+          {
+            recordId: 902,
+            valueRaw: "10.5",
+            valueNum: 10.5,
+            valueNum2: null,
+            valueNote: null,
+            source: "text:Artificial Analysis",
+            benchTime: "2026-11-11T00:00:00.000Z"
+          }
+        ]
+      })
+    } as Response);
+
+    try {
+      const rows = [
+        {
+          recordId: 902,
+          providerName: "OpenAI",
+          modelName: "GPT-OSS-120B",
+          benchmarkName: "Time To First Answer Token (v3)",
+          benchmarkType: "Performance",
+          higherIsBetter: false,
+          benchmarkCanonicalKey: "ttfa-v3:performance",
+          benchTime: "2026-11-11T00:00:00.000Z",
+          valueRaw: "10.5",
+          valueNum: 10.5,
+          valueNote: null,
+          source: "text:Artificial Analysis",
+          historyCount: 15
+        }
+      ];
+
+      const { container } = await renderReady(
+        <BenchmarkMatrix rows={[...rows]} allRows={[...rows]} />
+      );
+
+      // Performance 行在 All 页签默认隐藏低覆盖下不展示，切换到 Artificial Analysis 页签查看
+      fireEvent.click(screen.getByRole("tab", { name: "Artificial Analysis" }));
+      await flushQueuedStateUpdates();
+
+      // 首屏及切换页签后绝不自动拉取历史接口
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const trigger = container.querySelector('[data-cell-trend-trigger="1"]');
+      expect(trigger).not.toBeNull();
+
+      // 悬浮提示不渲染“存在多条记录”冗长列表，仅显示历史总数和点击提示
+      fireEvent.mouseEnter(trigger!);
+      expect(await screen.findByText(/共有 15 条历史记录/)).toBeInTheDocument();
+      expect(screen.queryByText("存在多条记录")).not.toBeInTheDocument();
+
+      // 点击问号才按需请求 /api/public/records/cell-history?recordId=902
+      fireEvent.click(trigger!);
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(fetchSpy.mock.calls[0]?.[0]).toBe("/api/public/records/cell-history?recordId=902");
+      });
+
+      const panel = await waitFor(() => {
+        const el = container.querySelector('[data-cell-trend-panel="Time To First Answer Token (v3)"]');
+        expect(el).not.toBeNull();
+        expect(el).toHaveTextContent("12.0");
+        expect(el).toHaveTextContent("10.5");
+        return el!;
+      });
+      expect(panel).toHaveTextContent("-1.5");
+
+      // 关闭后再打开同一个格子：复用客户端缓存，不再重复请求
+      fireEvent.click(screen.getByRole("button", { name: "关闭趋势浮窗" }));
+      fireEvent.click(trigger!);
+      await waitFor(() => {
+        expect(container.querySelector('[data-cell-trend-panel="Time To First Answer Token (v3)"]')).toHaveTextContent("10.5");
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("getLazyTrendSourceTarget respects activeSource scoping and blocks AA major indices", () => {
+    const aaLazyCell: Partial<MatrixCell> = {
+      allEntries: [
+        {
+          recordId: 101,
+          valueRaw: "10.5",
+          valueNum: 10.5,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:Artificial Analysis",
+          benchTime: "2026-11-11T00:00:00.000Z",
+          historyCount: 15
+        },
+        {
+          recordId: 102,
+          valueRaw: "11.0",
+          valueNum: 11.0,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:Paper",
+          benchTime: "2026-11-01T00:00:00.000Z"
+        }
+      ]
+    };
+
+    expect(getLazyTrendSourceTarget(aaLazyCell as MatrixCell, "__all__", "Time To First Token (v3)")).toBeNull();
+    expect(isCellTrendEligible(aaLazyCell as MatrixCell, "__all__", "Time To First Token (v3)")).toBe(false);
+
+    expect(getLazyTrendSourceTarget(aaLazyCell as MatrixCell, "text:Artificial Analysis", "Time To First Token (v3)")).toEqual({
+      recordId: 101,
+      count: 15,
+      source: "text:Artificial Analysis"
+    });
+    expect(isCellTrendEligible(aaLazyCell as MatrixCell, "text:Artificial Analysis", "Time To First Token (v3)")).toBe(true);
+    expect(isCellTrendEligible(aaLazyCell as MatrixCell, "text:Artificial Analysis", "AA Intelligence Index")).toBe(false);
+  });
+
+  test("CellTrendPanel measures container width when transitioning from loading (trend=null) to loaded trend", async () => {
+    let measuredWidth = 512;
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallbacks.push(cb);
+      }
+      observe = observeSpy;
+      unobserve = vi.fn();
+      disconnect = disconnectSpy;
+    }
+
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({
+      x: 0,
+      y: 0,
+      width: measuredWidth,
+      height: 205,
+      top: 0,
+      right: measuredWidth,
+      bottom: 205,
+      left: 0,
+      toJSON: () => ({})
+    }));
+
+    try {
+      const { container, rerender } = render(
+        <CellTrendPanel
+          trend={null}
+          loading
+          placement="below"
+          onClose={vi.fn()}
+          meta={{
+            benchmark: "Output Speed (v3)",
+            category: "Performance",
+            modelName: "GPT-OSS-120B",
+            higherIsBetter: true
+          }}
+        />
+      );
+
+      expect(screen.getByText("正在按需加载历史趋势…")).toBeInTheDocument();
+      expect(observeSpy).not.toHaveBeenCalled();
+
+      const loadedTrend = {
+        benchmark: "Output Speed (v3)",
+        category: "Performance",
+        modelName: "GPT-OSS-120B",
+        source: "text:Artificial Analysis",
+        sourceLabel: "Artificial Analysis",
+        higherIsBetter: true,
+        minScore: 100,
+        maxScore: 120,
+        scoreDelta: 20,
+        firstPoint: {
+          timestamp: Date.parse("2026-11-01T00:00:00.000Z"),
+          dateLabel: "2026-11-01",
+          timeLabel: "2026-11-01",
+          fullTime: "2026-11-01 00:00",
+          score: 100,
+          score2: null,
+          raw: "100",
+          note: null,
+          source: "text:Artificial Analysis"
+        },
+        latestPoint: {
+          timestamp: Date.parse("2026-11-11T00:00:00.000Z"),
+          dateLabel: "2026-11-11",
+          timeLabel: "2026-11-11",
+          fullTime: "2026-11-11 00:00",
+          score: 120,
+          score2: null,
+          raw: "120",
+          note: null,
+          source: "text:Artificial Analysis"
+        },
+        points: [
+          {
+            timestamp: Date.parse("2026-11-01T00:00:00.000Z"),
+            dateLabel: "2026-11-01",
+            timeLabel: "2026-11-01",
+            fullTime: "2026-11-01 00:00",
+            score: 100,
+            score2: null,
+            raw: "100",
+            note: null,
+            source: "text:Artificial Analysis"
+          },
+          {
+            timestamp: Date.parse("2026-11-11T00:00:00.000Z"),
+            dateLabel: "2026-11-11",
+            timeLabel: "2026-11-11",
+            fullTime: "2026-11-11 00:00",
+            score: 120,
+            score2: null,
+            raw: "120",
+            note: null,
+            source: "text:Artificial Analysis"
+          }
+        ]
+      };
+
+      rerender(
+        <CellTrendPanel
+          trend={loadedTrend}
+          totalHistoryCount={620}
+          placement="below"
+          onClose={vi.fn()}
+        />
+      );
+
+      await waitFor(() => {
+        expect(observeSpy).toHaveBeenCalled();
+        expect(container.querySelector(".recharts-wrapper")).toHaveStyle({ width: "512px" });
+      });
+      expect(screen.getByText("近 2 / 共 620 条")).toBeInTheDocument();
+
+      // 容器宽度变化时 ResizeObserver 会重算宽度，不会锁死在 440px
+      measuredWidth = 320;
+      act(() => {
+        resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+      await waitFor(() => {
+        expect(container.querySelector(".recharts-wrapper")).toHaveStyle({ width: "320px" });
+      });
+    } finally {
+      rectSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("lazy trend shows loading on the very first frame and invalidates client cache when rows refresh", async () => {
+    let resolveFetch: ((res: Response) => void) | null = null;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+
+    try {
+      const initialRows = [
+        {
+          recordId: 902,
+          providerName: "OpenAI",
+          modelName: "GPT-OSS-120B",
+          benchmarkName: "Coding Speed",
+          benchmarkType: "Coding",
+          higherIsBetter: true,
+          benchmarkCanonicalKey: "coding-speed:coding",
+          benchTime: "2026-11-11T00:00:00.000Z",
+          valueRaw: "100",
+          valueNum: 100,
+          valueNote: null,
+          source: "text:Artificial Analysis",
+          historyCount: 15
+        }
+      ];
+
+      const { container, rerender } = await renderReady(
+        <BenchmarkMatrix rows={initialRows} allRows={initialRows} />
+      );
+
+      const trigger = container.querySelector('[data-cell-trend-trigger="1"]');
+      expect(trigger).not.toBeNull();
+
+      // 刚点击触发器且 fetch 尚未结束时，首帧必须立即显示加载中，不闪烁“暂无可绘制的历史趋势”
+      fireEvent.click(trigger!);
+      expect(screen.getByText("正在按需加载历史趋势…")).toBeInTheDocument();
+      expect(screen.queryByText("暂无可绘制的历史趋势")).not.toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+
+      await act(async () => {
+        resolveFetch?.({
+          ok: true,
+          json: async () => ({
+            entries: [
+              {
+                recordId: 901,
+                valueRaw: "90",
+                valueNum: 90,
+                valueNum2: null,
+                valueNote: null,
+                source: "text:Artificial Analysis",
+                benchTime: "2026-11-01T00:00:00.000Z"
+              },
+              {
+                recordId: 902,
+                valueRaw: "100",
+                valueNum: 100,
+                valueNum2: null,
+                valueNote: null,
+                source: "text:Artificial Analysis",
+                benchTime: "2026-11-11T00:00:00.000Z"
+              }
+            ]
+          })
+        } as Response);
+      });
+
+      await waitFor(() => {
+        expect(container.querySelector('[data-cell-trend-panel="Coding Speed"]')).toHaveTextContent("90");
+      });
+
+      // 当 rows 引用刷新（例如重新拉取了快照）时，即使 recordId 不变也必须失效缓存并重新拉取
+      const refreshedRows = [{ ...initialRows[0]!, historyCount: 16 }];
+      rerender(<BenchmarkMatrix rows={refreshedRows} allRows={refreshedRows} />);
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("buildMatrixRows scopes hasRemoteHistory strictly to activeSource and single-source ALL cells", () => {
+    const mixedIdenticalRows = [
+      {
+        recordId: 101,
+        providerName: "OpenAI",
+        modelName: "Model A",
+        benchmarkName: "SharedBench",
+        benchmarkType: "Coding",
+        benchmarkCanonicalKey: "sharedbench:coding",
+        benchTime: "2026-11-11T00:00:00.000Z",
+        valueRaw: "85",
+        valueNum: 85,
+        valueNote: null,
+        source: "text:Artificial Analysis",
+        historyCount: 15
+      },
+      {
+        recordId: 102,
+        providerName: "OpenAI",
+        modelName: "Model A",
+        benchmarkName: "SharedBench",
+        benchmarkType: "Coding",
+        benchmarkCanonicalKey: "sharedbench:coding",
+        benchTime: "2026-11-01T00:00:00.000Z",
+        valueRaw: "85",
+        valueNum: 85,
+        valueNote: null,
+        source: "text:LMSYS"
+      }
+    ];
+
+    const allTabRow = buildMatrixRows(mixedIdenticalRows, mixedIdenticalRows, false, false, "__ALL__")[0]!;
+    expect(allTabRow.cells.get("Model A")?.shouldShowQuestionMark).toBe(false);
+
+    const lmsysTabRow = buildMatrixRows(mixedIdenticalRows, mixedIdenticalRows, false, false, "text:LMSYS")[0]!;
+    expect(lmsysTabRow.cells.get("Model A")?.shouldShowQuestionMark).toBe(false);
+    expect(lmsysTabRow.cells.get("Model A")?.hasMultipleActiveSourceValues).toBe(false);
+
+    const aaTabRow = buildMatrixRows(mixedIdenticalRows, mixedIdenticalRows, false, false, "text:Artificial Analysis")[0]!;
+    expect(aaTabRow.cells.get("Model A")?.shouldShowQuestionMark).toBe(true);
+    expect(aaTabRow.cells.get("Model A")?.hasMultipleActiveSourceValues).toBe(true);
   });
 });
 

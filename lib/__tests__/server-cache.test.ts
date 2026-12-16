@@ -313,5 +313,40 @@ describe("server timed cache", () => {
       forceVersion: "v2"
     })).rejects.toThrow("db unavailable");
   });
+
+  test("versioned cache with maxEntries evicts least-recently-used entries", async () => {
+    const store = createVersionedCacheStore<string>({ maxEntries: 2 });
+    const getVersion = vi.fn().mockResolvedValue("v1");
+    const loader = vi.fn(async (key: string) => `val:${key}`);
+
+    await withVersionedCache(store, "a", {
+      versionProbeTtlMs: 60_000,
+      staleIfErrorMs: 60_000,
+      getVersion,
+      loader: () => loader("a")
+    });
+    await withVersionedCache(store, "b", {
+      versionProbeTtlMs: 60_000,
+      staleIfErrorMs: 60_000,
+      getVersion,
+      loader: () => loader("b")
+    });
+    // 访问 "a" 将其刷新为最近使用，"b" 成为最久未使用
+    await withVersionedCache(store, "a", {
+      versionProbeTtlMs: 60_000,
+      staleIfErrorMs: 60_000,
+      getVersion,
+      loader: () => loader("a")
+    });
+    await withVersionedCache(store, "c", {
+      versionProbeTtlMs: 60_000,
+      staleIfErrorMs: 60_000,
+      getVersion,
+      loader: () => loader("c")
+    });
+
+    expect(Array.from(store.cache.keys())).toEqual(["a", "c"]);
+    expect(loader).toHaveBeenCalledTimes(3);
+  });
 });
 

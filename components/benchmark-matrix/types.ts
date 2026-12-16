@@ -22,6 +22,8 @@ export type MatrixInputRow = {
   /** 紧凑 DTO 可省略；getSourceKey 将空值归到「未标注」 */
   source?: string | null;
   updatedAt?: string | null;
+  /** 库内同槽位同源的有效历史总数；> 1 时由前端按需懒加载单格趋势 */
+  historyCount?: number;
 };
 
 export type MatrixCellEntry = {
@@ -32,6 +34,7 @@ export type MatrixCellEntry = {
   valueNote: string | null;
   source: string | null;
   benchTime: string | null;
+  historyCount?: number;
 };
 
 export type MatrixCell = {

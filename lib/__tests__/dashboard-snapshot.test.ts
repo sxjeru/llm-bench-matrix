@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { getCacheVersions } from "@/lib/cache-versions";
 import { PUBLIC_DASHBOARD_SNAPSHOT_FORMAT_VERSION, createPublicDashboardSnapshotEtag } from "@/lib/dashboard-snapshot-cache";
 import { loadPublicDashboardSnapshot, parseExportFootnote, toPublicModelPrice } from "@/lib/dashboard-snapshot";
-import { getDashboardRows, getDashboardStats, getModelParamsRows, getSettings, getSourceOptions } from "@/lib/db/queries";
+import { getDashboardStats, getModelParamsRows, getPublicSnapshotRows, getSettings, getSourceOptions } from "@/lib/db/queries";
 import { getModelPricingRows } from "@/lib/model-pricing";
 
 vi.mock("@/lib/cache-versions", () => ({
@@ -11,7 +11,7 @@ vi.mock("@/lib/cache-versions", () => ({
 }));
 
 vi.mock("@/lib/db/queries", () => ({
-  getDashboardRows: vi.fn(async () => []),
+  getPublicSnapshotRows: vi.fn(async () => []),
   getDashboardStats: vi.fn(async () => ({
     providerCount: 0,
     modelCount: 0,
@@ -105,7 +105,7 @@ describe("toPublicModelPrice", () => {
 describe("loadPublicDashboardSnapshot", () => {
   beforeEach(() => {
     vi.mocked(getCacheVersions).mockReset();
-    vi.mocked(getDashboardRows).mockClear();
+    vi.mocked(getPublicSnapshotRows).mockClear();
     vi.mocked(getDashboardStats).mockClear();
     vi.mocked(getSourceOptions).mockClear();
     vi.mocked(getModelParamsRows).mockClear();
@@ -117,7 +117,7 @@ describe("loadPublicDashboardSnapshot", () => {
   test("把各域版本作为 forceVersion 传给对应 loader，避免 probe TTL 返回旧 body", async () => {
     await loadPublicDashboardSnapshot();
 
-    expect(getDashboardRows).toHaveBeenCalledWith(null, null, "dashboard-version");
+    expect(getPublicSnapshotRows).toHaveBeenCalledWith("dashboard-version");
     expect(getSourceOptions).toHaveBeenCalledWith("dashboard-version");
     expect(getDashboardStats).toHaveBeenCalledWith(null, "dashboard-version");
     expect(getModelPricingRows).toHaveBeenCalledWith("pricing-version");
@@ -175,7 +175,7 @@ describe("loadPublicDashboardSnapshot", () => {
     });
 
     expect(getCacheVersions).not.toHaveBeenCalled();
-    expect(getDashboardRows).toHaveBeenCalledWith(null, null, "forced-dashboard");
+    expect(getPublicSnapshotRows).toHaveBeenCalledWith("forced-dashboard");
     expect(getModelPricingRows).toHaveBeenCalledWith("forced-pricing");
   });
 

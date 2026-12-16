@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   failSave: false
 }));
 vi.mock("@/lib/db/client", () => ({ db: {
+  select: (...args: unknown[]) => (state.tx.select as (...a: unknown[]) => unknown)(...args),
   transaction: vi.fn(async (write) => {
     const result = await write(state.tx); state.committed = true; return result;
   })
@@ -81,9 +82,11 @@ describe("Artificial Analysis import transaction", () => {
     await expect(runArtificialAnalysisImport({ createExternalModelIds: ["upstream"] })).rejects.toThrow("save failed");
     expect(state.committed).toBe(false); expect(bumpCacheVersions).not.toHaveBeenCalled();
   });
-  test("preview rolls back and never publishes or creates entities", async () => {
+  test("preview runs read-only and never opens write transaction or creates entities", async () => {
     const result = await runArtificialAnalysisImport({ dryRun: true, createExternalModelIds: ["upstream"] });
     expect(result.dryRun).toBe(true); expect(state.committed).toBe(false);
+    expect(db.transaction).not.toHaveBeenCalled();
+    expect(importExternalBenchmarkRows).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ dryRun: true }));
     expect(ensureModelByProviderId).not.toHaveBeenCalled(); expect(saveSetting).not.toHaveBeenCalled();
     expect(bumpCacheVersions).not.toHaveBeenCalled();
   });

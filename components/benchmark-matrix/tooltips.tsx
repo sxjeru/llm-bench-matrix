@@ -11,6 +11,7 @@ export type CellTooltip = {
   entries: MatrixCellEntry[];
   note: string | null;
   targetHeight?: number;
+  lazyHistoryCount?: number | null;
 };
 
 export type OverallTooltip = {
@@ -95,6 +96,10 @@ export function MatrixCellTooltip({ tooltip, onHoverChange, onScrollableChange }
     >
       {tooltip.entries.length > 1 ? (
         <span className="mb-1 block shrink-0 text-[10px] text-slate-300">存在多条记录</span>
+      ) : (tooltip.lazyHistoryCount ?? 0) > 1 ? (
+        <span className="mb-1 block shrink-0 text-[10px] text-sky-300">
+          共有 {tooltip.lazyHistoryCount} 条历史记录 · 点击 ? 查看趋势图
+        </span>
       ) : null}
 
       {tooltip.note ? (

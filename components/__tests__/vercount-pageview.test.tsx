@@ -6,7 +6,9 @@ import { VercountPageview } from "@/components/vercount-pageview";
 const pathnameState = vi.hoisted(() => ({ value: "/" }));
 vi.mock("next/navigation", () => ({ usePathname: () => pathnameState.value }));
 
-function scrollPageTo(scrollY: number) {
+async function scrollPageTo(scrollY: number) {
+  // Ensure pending effects (including the scroll listener) are attached before dispatching.
+  await act(async () => {});
   vi.stubGlobal("scrollY", scrollY);
   fireEvent.scroll(window);
 }
@@ -53,14 +55,14 @@ describe("VercountPageview", () => {
     fetchMock.mockResolvedValueOnce(counterResponse(2501));
     const second = render(<VercountPageview />);
     await screen.findByText("(+5)");
-    scrollPageTo(100);
-    scrollPageTo(800);
+    await scrollPageTo(100);
+    await scrollPageTo(800);
     second.unmount();
 
     fetchMock.mockResolvedValueOnce(counterResponse(2508));
     const third = render(<VercountPageview />);
     await screen.findByText("(+12)");
-    scrollPageTo(1200);
+    await scrollPageTo(1200);
     expect(screen.getByText("(+12)")).toBeInTheDocument();
     third.unmount();
 
@@ -76,15 +78,15 @@ describe("VercountPageview", () => {
     render(<VercountPageview />);
     await screen.findByText("(+5)");
 
-    scrollPageTo(0);
+    await scrollPageTo(0);
     fireEvent.resize(window);
     expect(localStorage.getItem("bench-matrix:home-pageview-baseline")).toBe("100");
 
     pageHeight = 2000;
-    scrollPageTo(600);
+    await scrollPageTo(600);
     expect(localStorage.getItem("bench-matrix:home-pageview-baseline")).toBe("100");
 
-    scrollPageTo(1200);
+    await scrollPageTo(1200);
     expect(localStorage.getItem("bench-matrix:home-pageview-baseline")).toBe("105");
     expect(screen.getByText("(+5)")).toBeInTheDocument();
   });
@@ -96,11 +98,11 @@ describe("VercountPageview", () => {
     render(<VercountPageview />);
     await screen.findByText("(+5)");
 
-    scrollPageTo(1200);
-    scrollPageTo(1199);
+    await scrollPageTo(1200);
+    await scrollPageTo(1199);
     expect(localStorage.getItem("bench-matrix:home-pageview-baseline")).toBe("100");
 
-    scrollPageTo(1200);
+    await scrollPageTo(1200);
     expect(localStorage.getItem("bench-matrix:home-pageview-baseline")).toBe("105");
   });
 
@@ -111,12 +113,12 @@ describe("VercountPageview", () => {
     await screen.findByText("(+5)");
 
     trafficBounds = new DOMRect(200, 790, 100, 20);
-    scrollPageTo(1200);
+    await scrollPageTo(1200);
     expect(localStorage.getItem("bench-matrix:home-pageview-baseline")).toBe("100");
 
     trafficBounds = new DOMRect(200, 750, 100, 20);
-    scrollPageTo(1100);
-    scrollPageTo(1200);
+    await scrollPageTo(1100);
+    await scrollPageTo(1200);
     expect(localStorage.getItem("bench-matrix:home-pageview-baseline")).toBe("105");
   });
 
@@ -130,7 +132,7 @@ describe("VercountPageview", () => {
     const second = render(<VercountPageview />);
     await screen.findByText("(+5)");
     visibility = "hidden";
-    scrollPageTo(1200);
+    await scrollPageTo(1200);
     visibility = "visible";
     fireEvent(document, new Event("visibilitychange"));
     expect(localStorage.getItem("bench-matrix:home-pageview-baseline")).toBe("100");

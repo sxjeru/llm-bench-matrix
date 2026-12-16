@@ -10,13 +10,13 @@ const shouldLogFallbackWarning = createWarningThrottle();
 
 export const ACTIVE_VISITORS_CACHE_HEADERS = {
   "Cache-Control": "public, max-age=30, stale-while-revalidate=60",
-  "CDN-Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",
+  "CDN-Cache-Control": "public, s-maxage=30",
   "Vercel-CDN-Cache-Control": "public, s-maxage=30, stale-while-revalidate=60"
 };
 
 export const DISABLED_CACHE_HEADERS = {
   "Cache-Control": "public, max-age=300, stale-while-revalidate=86400",
-  "CDN-Cache-Control": "public, s-maxage=300, stale-while-revalidate=86400",
+  "CDN-Cache-Control": "public, s-maxage=300",
   "Vercel-CDN-Cache-Control": "public, s-maxage=300, stale-while-revalidate=86400"
 };
 

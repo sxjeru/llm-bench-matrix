@@ -20,6 +20,7 @@ export type VersionedCacheStore<T> = {
   cache: Map<string, VersionedCacheEntry<T>>;
   inFlight: Map<string, { promise: Promise<T>; version?: string }>;
   generation: number;
+  maxEntries?: number;
 };
 
 export function createTimedCacheStore<T>(): TimedCacheStore<T> {
@@ -30,12 +31,42 @@ export function createTimedCacheStore<T>(): TimedCacheStore<T> {
   };
 }
 
-export function createVersionedCacheStore<T>(): VersionedCacheStore<T> {
+export function createVersionedCacheStore<T>(options?: { maxEntries?: number }): VersionedCacheStore<T> {
+  const maxEntries =
+    typeof options?.maxEntries === "number" && Number.isFinite(options.maxEntries) && options.maxEntries > 0
+      ? Math.trunc(options.maxEntries)
+      : undefined;
   return {
     cache: new Map<string, VersionedCacheEntry<T>>(),
     inFlight: new Map<string, { promise: Promise<T>; version?: string }>(),
-    generation: 0
+    generation: 0,
+    maxEntries
   };
+}
+
+function touchVersionedCacheEntry<T>(
+  store: VersionedCacheStore<T>,
+  key: string,
+  entry: VersionedCacheEntry<T>
+) {
+  if (!store.maxEntries) return;
+  store.cache.delete(key);
+  store.cache.set(key, entry);
+}
+
+function setVersionedCacheEntry<T>(
+  store: VersionedCacheStore<T>,
+  key: string,
+  entry: VersionedCacheEntry<T>
+) {
+  store.cache.delete(key);
+  store.cache.set(key, entry);
+  if (!store.maxEntries) return;
+  while (store.cache.size > store.maxEntries) {
+    const oldestKey = store.cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    store.cache.delete(oldestKey);
+  }
 }
 
 export function invalidateTimedCacheStore(store: TimedCacheStore<unknown>) {
@@ -113,6 +144,7 @@ export async function withVersionedCache<T>(
 
   if (cached && cached.nextVersionCheckAt > now) {
     if (options.forceVersion === undefined || cached.version === options.forceVersion) {
+      touchVersionedCacheEntry(store, key, cached);
       return cached.value;
     }
   }
@@ -135,14 +167,14 @@ export async function withVersionedCache<T>(
           staleUntil: Date.now() + options.staleIfErrorMs
         };
         if (store.generation === generation) {
-          store.cache.set(key, nextEntry);
+          setVersionedCacheEntry(store, key, nextEntry);
         }
         return latestCached.value;
       }
 
       const value = await options.loader(version);
       if (store.generation === generation) {
-        store.cache.set(key, {
+        setVersionedCacheEntry(store, key, {
           value,
           version,
           nextVersionCheckAt: Date.now() + options.versionProbeTtlMs,
@@ -157,6 +189,7 @@ export async function withVersionedCache<T>(
         && latestCached.staleUntil > Date.now()
         && (options.forceVersion === undefined || latestCached.version === options.forceVersion)
       ) {
+        touchVersionedCacheEntry(store, key, latestCached);
         return latestCached.value;
       }
       throw error;

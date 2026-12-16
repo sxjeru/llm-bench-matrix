@@ -1,4 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
+import { sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const dbClientMock = vi.hoisted(() => ({ db: {} as unknown }));
 
@@ -45,7 +47,7 @@ type SourceMetaRow = {
 };
 
 const PROVIDER_ROW = { id: 1, name: "OpenAI", slug: "openai" };
-const MODEL_ROW = { id: 10, providerId: 1, modelName: "GPT 5.4", canonicalKey: "gpt5.4" };
+const MODEL_ROW = { id: 10, providerId: 1, modelName: "GPT 5.4", canonicalKey: "gpt5.4", mergedIntoModelId: null };
 
 function makeBenchmarkRow(overrides: Partial<BenchmarkRow> = {}): BenchmarkRow {
   return {
@@ -107,10 +109,85 @@ function createDbMock(
     rewrites: [] as Array<Record<string, unknown>>,
     benchmarkUpdates: [] as Array<Record<string, unknown>>,
     sourceMetaRows: [] as Array<Record<string, unknown>>,
-    createdBenchmarkNames: [] as string[]
+    createdBenchmarkNames: [] as string[],
+    distinctOnSqlFragments: [] as string[],
+    distinctOrderBySqlFragments: [] as string[]
   };
 
   let nextId = 900;
+  const dialect = new PgDialect();
+  const SQL_COL_TO_FIELD: Record<string, keyof ExistingValueRow> = {
+    id: "id",
+    model_id: "modelId",
+    benchmark_id: "benchmarkId",
+    bench_time: "benchTime",
+    value_raw: "valueRaw",
+    value_num: "valueNum",
+    value_num2: "valueNum2",
+    value_note: "valueNote",
+    source: "source"
+  };
+
+  const extractOrderSpec = (fragment: string): { field: keyof ExistingValueRow | null; desc: boolean } => {
+    const match = fragment.match(/"([^"]+)"(?:\s+(asc|desc))?$/i);
+    const colName = match?.[1] ?? "";
+    return {
+      field: SQL_COL_TO_FIELD[colName] ?? null,
+      desc: (match?.[2] ?? "").toLowerCase() === "desc"
+    };
+  };
+
+  const selectDistinctOn = vi.fn((distinctCols: unknown, selection?: Record<string, unknown>) => {
+    const keys = selection ? Object.keys(selection) : [];
+    const distinctList = Array.isArray(distinctCols) ? distinctCols : [distinctCols];
+    const distinctFragments = distinctList.map((col) => dialect.sqlToQuery(sql`${col}`).sql);
+    captured.distinctOnSqlFragments.push(...distinctFragments);
+
+    return {
+      from: vi.fn((table: unknown) => {
+        if (table === benchmarkValues) {
+          return {
+            where: vi.fn(() => ({
+              orderBy: vi.fn(async (...orderArgs: unknown[]) => {
+                const orderFragments = orderArgs.map((arg) => dialect.sqlToQuery(sql`${arg}`).sql);
+                captured.distinctOrderBySqlFragments.push(...orderFragments);
+
+                const orderSpecs = orderFragments.map(extractOrderSpec);
+                const sorted = [...existingValues].sort((left, right) => {
+                  for (const spec of orderSpecs) {
+                    if (!spec.field) continue;
+                    const a = left[spec.field];
+                    const b = right[spec.field];
+                    const aVal = a instanceof Date ? a.getTime() : (a ?? "");
+                    const bVal = b instanceof Date ? b.getTime() : (b ?? "");
+                    if (aVal === bVal) continue;
+                    const cmp = aVal < bVal ? -1 : 1;
+                    return spec.desc ? -cmp : cmp;
+                  }
+                  return 0;
+                });
+
+                const distinctFields = distinctFragments
+                  .map((fragment) => extractOrderSpec(fragment).field)
+                  .filter((field): field is keyof ExistingValueRow => field !== null);
+
+                const seen = new Set<string>();
+                const deduped: ExistingValueRow[] = [];
+                for (const row of sorted) {
+                  const key = distinctFields.map((field) => String(row[field] ?? "")).join("::");
+                  if (seen.has(key)) continue;
+                  seen.add(key);
+                  deduped.push(row);
+                }
+                return deduped;
+              })
+            }))
+          };
+        }
+        return select(keys.length > 0 ? selection : undefined).from(table);
+      })
+    };
+  });
 
   const select = vi.fn((selection?: Record<string, unknown>) => {
     const keys = selection ? Object.keys(selection) : [];
@@ -149,6 +226,13 @@ function createDbMock(
           if (table === settings) return Promise.resolve([]);
           return Promise.resolve([]);
         };
+
+        if (table === models && keys.length === 0) {
+          return Object.assign(Promise.resolve([MODEL_ROW]), {
+            where: vi.fn((clause?: unknown) => ({ limit: vi.fn(() => resolveLimit(clause)) })),
+            limit: vi.fn(resolveLimit)
+          });
+        }
 
         return {
           where: vi.fn((clause?: unknown) => ({ limit: vi.fn(() => resolveLimit(clause)) })),
@@ -214,7 +298,7 @@ function createDbMock(
     })
   }));
 
-  const client = { select, insert, update, delete: vi.fn() };
+  const client = { select, selectDistinctOn, insert, update, delete: vi.fn() };
 
   return {
     captured,
@@ -291,23 +375,14 @@ describe("importExternalBenchmarkRows", () => {
     expect(globalSelect).not.toHaveBeenCalled();
   });
 
-  test("executor + dryRun 回滚保存点，外层提交也不会保留预览写入", async () => {
+  test("executor + dryRun 纯只读预览，不开启保存点且不执行任何写入", async () => {
     const { mock, importExternalBenchmarkRows, bumpCacheVersions } = await setup();
     const savepointEvents: string[] = [];
     const tx = {
       ...mock.db,
       transaction: vi.fn(async <T,>(write: (nested: unknown) => Promise<T>): Promise<T> => {
         savepointEvents.push("savepoint");
-        const before = structuredClone(mock.captured);
-        try {
-          const result = await write(tx);
-          savepointEvents.push("release");
-          return result;
-        } catch (error) {
-          Object.assign(mock.captured, before);
-          savepointEvents.push("rollback to savepoint");
-          throw error;
-        }
+        return write(tx);
       })
     };
     const onChanged = vi.fn();
@@ -321,7 +396,9 @@ describe("importExternalBenchmarkRows", () => {
     });
     expect(result).toMatchObject({ dryRun: true, inserted: 1 });
     expect(outerCommitted).toBe(true);
-    expect(savepointEvents).toEqual(["savepoint", "rollback to savepoint"]);
+    expect(savepointEvents).toEqual([]);
+    expect(mock.db.insert).not.toHaveBeenCalled();
+    expect(mock.db.update).not.toHaveBeenCalled();
     expect(mock.captured.insertedValues).toHaveLength(0);
     expect(mock.captured.createdBenchmarkNames).toHaveLength(0);
     expect(mock.captured.sourceMetaRows).toHaveLength(0);
@@ -962,5 +1039,112 @@ describe("importExternalBenchmarkRows", () => {
       source: "text:Artificial Analysis",
       benchmarkType: "Reasoning"
     });
+  });
+
+  test("同槽位有多条历史时通过 DISTINCT ON 只取最新一条用于比对", async () => {
+    const existing = makeBenchmarkRow({ id: 20 });
+    const otherBench = makeBenchmarkRow({
+      id: 21,
+      benchmarkName: "GSM8K",
+      canonicalKey: "gsm8k::knowledge"
+    });
+    const { mock, importExternalBenchmarkRows } = await setup({
+      existingBenchmarks: [existing, otherBench],
+      existingValues: [
+        existingValue({
+          id: 500,
+          benchmarkId: 20,
+          benchTime: new Date("2026-10-01T00:00:00.000Z"),
+          valueRaw: "70.0",
+          valueNum: "70.000000"
+        }),
+        existingValue({
+          id: 501,
+          benchmarkId: 20,
+          benchTime: new Date("2026-10-10T00:00:00.000Z"),
+          valueRaw: "75.0",
+          valueNum: "75.000000"
+        }),
+        // 同时间戳按 id DESC 打破平局（502 胜过 501）
+        existingValue({
+          id: 502,
+          benchmarkId: 20,
+          benchTime: new Date("2026-10-10T00:00:00.000Z"),
+          valueRaw: "80.0",
+          valueNum: "80.000000"
+        }),
+        // 另一 benchmark 的更新记录，验证 DISTINCT ON 包含 benchmark_id 不会跨指标误折叠
+        existingValue({
+          id: 503,
+          benchmarkId: 21,
+          benchTime: new Date("2026-10-15T00:00:00.000Z"),
+          valueRaw: "99.0",
+          valueNum: "99.000000"
+        })
+      ]
+    });
+
+    const result = await importExternalBenchmarkRows(
+      [{ ...BASE_ROW, rawValue: "80.0" }],
+      { source: "Artificial Analysis" }
+    );
+
+    expect(mock.db.selectDistinctOn).toHaveBeenCalledTimes(1);
+    expect(mock.captured.distinctOnSqlFragments).toEqual([
+      '"benchmark_values"."model_id"',
+      '"benchmark_values"."benchmark_id"'
+    ]);
+    expect(mock.captured.distinctOrderBySqlFragments).toEqual([
+      '"benchmark_values"."model_id"',
+      '"benchmark_values"."benchmark_id"',
+      '"benchmark_values"."bench_time" desc',
+      '"benchmark_values"."id" desc'
+    ]);
+    expect(result.unchanged).toBe(1);
+    expect(result.appended).toBe(0);
+    expect(mock.captured.insertedValues).toHaveLength(0);
+  });
+
+  test("dryRun 创建新 benchmark、升级 General 分类与翻转方向时全部仅内存模拟，零数据库写入", async () => {
+    const generalExisting = makeBenchmarkRow({
+      id: 20,
+      benchmarkName: "Latency Metric",
+      benchmarkType: "General",
+      canonicalKey: "latencymetric:general",
+      higherIsBetter: true
+    });
+    const { mock, importExternalBenchmarkRows, bumpCacheVersions } = await setup({
+      existingBenchmarks: [generalExisting]
+    });
+
+    const result = await importExternalBenchmarkRows(
+      [
+        {
+          ...BASE_ROW,
+          benchmarkName: "Latency Metric",
+          benchmarkType: "Performance",
+          higherIsBetter: false,
+          rawValue: "1.23"
+        },
+        {
+          ...BASE_ROW,
+          benchmarkName: "Brand New Bench",
+          benchmarkType: "Coding",
+          rawValue: "91.5"
+        }
+      ],
+      { source: "Artificial Analysis", dryRun: true }
+    );
+
+    expect(result.dryRun).toBe(true);
+    expect(result.inserted).toBe(2);
+    expect(result.createdBenchmarks).toEqual(["Brand New Bench"]);
+    expect(mock.db.insert).not.toHaveBeenCalled();
+    expect(mock.db.update).not.toHaveBeenCalled();
+    expect(mock.captured.benchmarkUpdates).toHaveLength(0);
+    expect(mock.captured.createdBenchmarkNames).toHaveLength(0);
+    expect(mock.captured.insertedValues).toHaveLength(0);
+    expect(mock.captured.sourceMetaRows).toHaveLength(0);
+    expect(bumpCacheVersions).not.toHaveBeenCalled();
   });
 });

@@ -513,162 +513,174 @@ export async function runArtificialAnalysisImport(options: {
   const dryRun = options.dryRun === true;
   const createIds = Array.from(new Set(options.createExternalModelIds ?? []));
   const snapshot = await getArtificialAnalysisSnapshot();
+
+  const execute = async (
+    executor: Pick<typeof db, "select" | "insert" | "update" | "delete" | "execute">,
+    onChanged?: (domains: CacheVersionDomain[]) => void
+  ): Promise<{ summary: ArtificialAnalysisImportSummary; historyChanged: boolean; entitiesChanged: boolean }> => {
+    const config = await getArtificialAnalysisConfig(executor as MutationTransaction);
+    if (config.selectedMetrics.length === 0) throw new Error("请先勾选至少一个要导入的数据项");
+    const createdModels: string[] = [];
+    let entitiesChanged = false;
+    let historyChanged = false;
+
+    if (!dryRun && createIds.length > 0) {
+      const tx = executor as MutationTransaction;
+      const upstreamById = new Map(snapshot.models.map((model) => [model.id, model]));
+      const now = new Date();
+
+      for (const externalModelId of createIds) {
+        const upstream = upstreamById.get(externalModelId);
+        if (!upstream) continue;
+
+        const modelName = upstream.name;
+        const providerName = upstream.creatorName?.trim() || "Unknown";
+        const provider = await ensureProvider(providerName, { db: tx });
+        const created = await ensureModelByProviderId({
+          providerId: provider.id,
+          modelName,
+          sourceModelId: upstream.slug ?? upstream.id
+        }, { db: tx });
+
+        await tx
+          .insert(externalModelMappings)
+          .values({
+            source: ARTIFICIAL_ANALYSIS_SOURCE_ID,
+            modelId: created.id,
+            externalModelId: upstream.id,
+            externalModelName: modelName,
+            externalModelSlug: upstream.slug,
+            externalCreator: upstream.creatorName,
+            matchStatus: "manual",
+            matchConfidence: 100,
+            matchReason: "created-from-upstream",
+            manualOverride: true,
+            rawJson: {},
+            lastSyncedAt: now,
+            updatedAt: now
+          })
+          .onConflictDoUpdate({
+            target: [externalModelMappings.source, externalModelMappings.modelId],
+            set: {
+              externalModelId: sql`excluded.external_model_id`,
+              externalModelName: sql`excluded.external_model_name`,
+              externalModelSlug: sql`excluded.external_model_slug`,
+              externalCreator: sql`excluded.external_creator`,
+              matchStatus: sql`excluded.match_status`,
+              matchConfidence: sql`excluded.match_confidence`,
+              matchReason: sql`excluded.match_reason`,
+              manualOverride: sql`excluded.manual_override`,
+              lastSyncedAt: sql`excluded.last_synced_at`,
+              updatedAt: sql`excluded.updated_at`
+            }
+          });
+
+        createdModels.push(modelName);
+        entitiesChanged = true;
+      }
+    }
+
+    const adminSnapshot = await getArtificialAnalysisAdminSnapshot({
+      executor: executor as MutationTransaction,
+      snapshot
+    });
+    const localModelsById = new Map(
+      adminSnapshot.mappings.map((mapping) => [
+        mapping.modelId,
+        { modelName: mapping.modelName, providerName: mapping.providerName }
+      ])
+    );
+
+    const matches: ModelMatchResult[] = adminSnapshot.mappings.map((mapping) => ({
+      modelId: mapping.modelId,
+      externalModelId: mapping.externalModelId,
+      externalModelName: mapping.externalModelName,
+      externalModelSlug: null,
+      externalCreator: mapping.externalCreator,
+      reasoningEffort: mapping.reasoningEffort,
+      matchStatus: mapping.matchStatus,
+      matchConfidence: mapping.matchConfidence,
+      matchReason: mapping.matchReason
+    }));
+
+    const rows = buildImportRows({
+      upstreamModels: snapshot.models,
+      catalog: snapshot.catalog,
+      config,
+      matches,
+      localModelsById,
+      intelligenceIndexVersion: snapshot.intelligenceIndexVersion
+    });
+
+    const result = await importExternalBenchmarkRows(rows, {
+      source: ARTIFICIAL_ANALYSIS_SOURCE_LABEL,
+      dryRun,
+      executor: executor as MutationTransaction,
+      onChanged,
+      // 导入时用同一份时间轴识别「库里那行属于哪个版本」，
+      // 否则没有版本注释的老行会被全部误判成跨版本，重复追加一遍。
+      versionCutoffs: config.intelligenceIndexVersionHistory === undefined
+        ? undefined
+        : toAaVersionCutoffs(config.intelligenceIndexVersionHistory)
+    });
+
+    const publicChanged = result.publicChanged || createdModels.length > 0;
+
+    if (!dryRun) {
+      const tx = executor as MutationTransaction;
+      const currentVersion = snapshot.intelligenceIndexVersion;
+      const merged = mergeIntelligenceIndexVersionHistory(
+        config.intelligenceIndexVersionHistory ?? [],
+        currentVersion,
+        result.benchTime
+      );
+      const nextVersionHistory = merged.history;
+      historyChanged = merged.changed;
+
+      await saveSetting({
+        key: ARTIFICIAL_ANALYSIS_SETTINGS_KEY,
+        valueJson: {
+          ...config,
+          intelligenceIndexVersion: currentVersion ?? config.intelligenceIndexVersion ?? null,
+          intelligenceIndexVersionHistory: nextVersionHistory.length > 0 ? nextVersionHistory : undefined,
+          lastImportedAt: new Date().toISOString()
+        },
+        updatedBy: "admin",
+        note: "Artificial Analysis 导入配置"
+      }, tx);
+    }
+
+    const summary: ArtificialAnalysisImportSummary = {
+      ...result,
+      dryRun,
+      publicChanged,
+      createdModels,
+      matchedModelCount: matches.filter(
+        (match) => match.matchStatus === "matched" || match.matchStatus === "manual"
+      ).length,
+      metricCount: config.selectedMetrics.length
+    };
+
+    return { summary, historyChanged, entitiesChanged };
+  };
+
+  if (dryRun) {
+    // 预览只读计算，不打开写事务、不触发回滚写死元组
+    const { summary } = await execute(db, () => undefined);
+    return summary;
+  }
+
   let historyChanged = false;
   let importedDomains: CacheVersionDomain[] = [];
   let entitiesChanged = false;
-  try {
-    return await withCacheMutation<ArtificialAnalysisImportSummary>(() => [
-      ...importedDomains,
-      ...(entitiesChanged ? ENTITY_CACHE_DOMAINS : []),
-      ...(historyChanged ? ["settings" as const] : [])
-    ], async (tx) => {
-      const config = await getArtificialAnalysisConfig(tx);
-      if (config.selectedMetrics.length === 0) throw new Error("请先勾选至少一个要导入的数据项");
-      const createdModels: string[] = [];
-
-      // 预览沿用原有行为，不创建用户勾选的模型；模拟写入统一随事务回滚
-      if (!dryRun && createIds.length > 0) {
-        const upstreamById = new Map(snapshot.models.map((model) => [model.id, model]));
-        const now = new Date();
-
-        for (const externalModelId of createIds) {
-          const upstream = upstreamById.get(externalModelId);
-          if (!upstream) continue;
-
-          const modelName = upstream.name;
-          const providerName = upstream.creatorName?.trim() || "Unknown";
-          const provider = await ensureProvider(providerName, { db: tx });
-          const created = await ensureModelByProviderId({
-            providerId: provider.id,
-            modelName,
-            sourceModelId: upstream.slug ?? upstream.id
-          }, { db: tx });
-
-          await tx
-            .insert(externalModelMappings)
-            .values({
-              source: ARTIFICIAL_ANALYSIS_SOURCE_ID,
-              modelId: created.id,
-              externalModelId: upstream.id,
-              externalModelName: modelName,
-              externalModelSlug: upstream.slug,
-              externalCreator: upstream.creatorName,
-              matchStatus: "manual",
-              matchConfidence: 100,
-              matchReason: "created-from-upstream",
-              manualOverride: true,
-              rawJson: {},
-              lastSyncedAt: now,
-              updatedAt: now
-            })
-            .onConflictDoUpdate({
-              target: [externalModelMappings.source, externalModelMappings.modelId],
-              set: {
-                externalModelId: sql`excluded.external_model_id`,
-                externalModelName: sql`excluded.external_model_name`,
-                externalModelSlug: sql`excluded.external_model_slug`,
-                externalCreator: sql`excluded.external_creator`,
-                matchStatus: sql`excluded.match_status`,
-                matchConfidence: sql`excluded.match_confidence`,
-                matchReason: sql`excluded.match_reason`,
-                manualOverride: sql`excluded.manual_override`,
-                lastSyncedAt: sql`excluded.last_synced_at`,
-                updatedAt: sql`excluded.updated_at`
-              }
-            });
-
-          createdModels.push(modelName);
-          entitiesChanged = true;
-        }
-      }
-
-      const adminSnapshot = await getArtificialAnalysisAdminSnapshot({ executor: tx, snapshot });
-      const localModelsById = new Map(
-        adminSnapshot.mappings.map((mapping) => [
-          mapping.modelId,
-          { modelName: mapping.modelName, providerName: mapping.providerName }
-        ])
-      );
-
-      const matches: ModelMatchResult[] = adminSnapshot.mappings.map((mapping) => ({
-        modelId: mapping.modelId,
-        externalModelId: mapping.externalModelId,
-        externalModelName: mapping.externalModelName,
-        externalModelSlug: null,
-        externalCreator: mapping.externalCreator,
-        reasoningEffort: mapping.reasoningEffort,
-        matchStatus: mapping.matchStatus,
-        matchConfidence: mapping.matchConfidence,
-        matchReason: mapping.matchReason
-      }));
-
-      const rows = buildImportRows({
-        upstreamModels: snapshot.models,
-        catalog: snapshot.catalog,
-        config,
-        matches,
-        localModelsById,
-        intelligenceIndexVersion: snapshot.intelligenceIndexVersion
-      });
-
-      const result = await importExternalBenchmarkRows(rows, {
-        source: ARTIFICIAL_ANALYSIS_SOURCE_LABEL,
-        dryRun: false,
-        executor: tx,
-        onChanged: (domains) => { importedDomains = domains; },
-        // 导入时用同一份时间轴识别「库里那行属于哪个版本」，
-        // 否则没有版本注释的老行会被全部误判成跨版本，重复追加一遍。
-        versionCutoffs: config.intelligenceIndexVersionHistory === undefined
-          ? undefined
-          : toAaVersionCutoffs(config.intelligenceIndexVersionHistory)
-      });
-
-      const publicChanged = result.publicChanged || createdModels.length > 0;
-
-      if (!dryRun) {
-        const currentVersion = snapshot.intelligenceIndexVersion;
-        const merged = mergeIntelligenceIndexVersionHistory(
-          config.intelligenceIndexVersionHistory ?? [],
-          currentVersion,
-          result.benchTime
-        );
-        const nextVersionHistory = merged.history;
-        historyChanged = merged.changed;
-
-        await saveSetting({
-          key: ARTIFICIAL_ANALYSIS_SETTINGS_KEY,
-          valueJson: {
-            ...config,
-            intelligenceIndexVersion: currentVersion ?? config.intelligenceIndexVersion ?? null,
-            intelligenceIndexVersionHistory: nextVersionHistory.length > 0 ? nextVersionHistory : undefined,
-            lastImportedAt: new Date().toISOString()
-          },
-          updatedBy: "admin",
-          note: "Artificial Analysis 导入配置"
-        }, tx);
-      }
-
-      const summary: ArtificialAnalysisImportSummary = {
-        ...result,
-        dryRun,
-        publicChanged,
-        createdModels,
-        matchedModelCount: matches.filter(
-          (match) => match.matchStatus === "matched" || match.matchStatus === "manual"
-        ).length,
-        metricCount: config.selectedMetrics.length
-      };
-      if (dryRun) throw new ArtificialAnalysisPreviewRollback(summary);
-      return summary;
-    });
-  } catch (error) {
-    if (error instanceof ArtificialAnalysisPreviewRollback) return error.result;
-    throw error;
-  }
-}
-
-class ArtificialAnalysisPreviewRollback extends Error {
-  constructor(readonly result: ArtificialAnalysisImportSummary) {
-    super("Artificial Analysis preview rollback");
-  }
+  return withCacheMutation<ArtificialAnalysisImportSummary>(() => [
+    ...importedDomains,
+    ...(entitiesChanged ? ENTITY_CACHE_DOMAINS : []),
+    ...(historyChanged ? ["settings" as const] : [])
+  ], async (tx) => {
+    const out = await execute(tx, (domains) => { importedDomains = domains; });
+    historyChanged = out.historyChanged;
+    entitiesChanged = out.entitiesChanged;
+    return out.summary;
+  });
 }

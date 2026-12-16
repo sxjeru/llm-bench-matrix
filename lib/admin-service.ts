@@ -1,5 +1,5 @@
 import { parse } from "csv-parse/sync";
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import {
   buildBenchmarkCanonicalKey,
@@ -4332,6 +4332,7 @@ async function tryUpgradeGeneralBenchmarkInImport(input: {
   dedupeRule: ModelDedupeRule;
   occupiedCanonicalKeys: Set<string>;
   occupiedNameTypeKeys: Set<string>;
+  dryRun?: boolean;
 }): Promise<typeof benchmarks.$inferSelect | null> {
   const nextBenchmarkType = input.nextBenchmarkType.trim();
   if (!isGeneralBenchmarkType(input.benchmark.benchmarkType)) {
@@ -4376,24 +4377,35 @@ async function tryUpgradeGeneralBenchmarkInImport(input: {
     || Boolean(input.forceLowerIsBetter);
   const nextHigherIsBetter = shouldForceLowerIsBetter ? false : input.benchmark.higherIsBetter;
 
-  const updatedResult = await input.tx
-    .update(benchmarks)
-    .set({
+  let updated: typeof benchmarks.$inferSelect;
+  if (input.dryRun) {
+    updated = {
+      ...input.benchmark,
       benchmarkType: nextBenchmarkType,
       canonicalKey: nextCanonicalKey,
       modalities: nextModalities,
       higherIsBetter: nextHigherIsBetter
-    })
-    .where(eq(benchmarks.id, input.benchmark.id))
-    .returning();
+    };
+  } else {
+    const updatedResult = await input.tx
+      .update(benchmarks)
+      .set({
+        benchmarkType: nextBenchmarkType,
+        canonicalKey: nextCanonicalKey,
+        modalities: nextModalities,
+        higherIsBetter: nextHigherIsBetter
+      })
+      .where(eq(benchmarks.id, input.benchmark.id))
+      .returning();
 
-  const updated = firstResultRow<typeof benchmarks.$inferSelect>(updatedResult) ?? {
-    ...input.benchmark,
-    benchmarkType: nextBenchmarkType,
-    canonicalKey: nextCanonicalKey,
-    modalities: nextModalities,
-    higherIsBetter: nextHigherIsBetter
-  };
+    updated = firstResultRow<typeof benchmarks.$inferSelect>(updatedResult) ?? {
+      ...input.benchmark,
+      benchmarkType: nextBenchmarkType,
+      canonicalKey: nextCanonicalKey,
+      modalities: nextModalities,
+      higherIsBetter: nextHigherIsBetter
+    };
+  }
 
   if (input.benchmark.canonicalKey !== nextCanonicalKey) {
     input.occupiedCanonicalKeys.delete(input.benchmark.canonicalKey);
@@ -4722,12 +4734,18 @@ async function importNormalizedRows(rows: NormalizedTextImportRow[]) {
     }
 
     const sourceMetaRows = Array.from(sourceMetaUpsertMap.values());
+    const toInsertMetaRow = (item: (typeof sourceMetaRows)[number]) => ({
+      benchmarkId: item.benchmarkId,
+      source: item.source,
+      benchmarkType: item.benchmarkType,
+      modalities: item.modalities
+    });
     const explicitSourceMetaRows = sourceMetaRows
       .filter((item) => item.explicit)
-      .map(({ explicit: _explicit, ...item }) => item);
+      .map(toInsertMetaRow);
     const fallbackSourceMetaRows = sourceMetaRows
       .filter((item) => !item.explicit)
-      .map(({ explicit: _explicit, ...item }) => item);
+      .map(toInsertMetaRow);
 
     for (let index = 0; index < explicitSourceMetaRows.length; index += batchSize) {
       const chunk = explicitSourceMetaRows.slice(index, index + batchSize);
@@ -4893,13 +4911,6 @@ const EXTERNAL_IMPORT_PREVIEW_LIMIT = 200;
 const EXTERNAL_IMPORT_VALUE_EPSILON = 5e-7;
 const EXTERNAL_IMPORT_BATCH_SIZE = 500;
 
-/** 事务里用来触发回滚的哨兵，dryRun 靠它把预览写入撤销掉 */
-class ExternalImportDryRunRollback extends Error {
-  constructor(readonly result: ExternalImportResult) {
-    super("external-import-dry-run");
-  }
-}
-
 type ExistingExternalValue = {
   id: number;
   benchTime: Date;
@@ -4961,7 +4972,7 @@ function buildSourceLookupCandidates(source: string): string[] {
  *   不是重复观测；把新版本标签回写到旧行会篡改历史
  * - 有且数值不同 → 追加一行，旧行留作历史
  *
- * `dryRun` 走完全相同的判定逻辑后回滚，保证「预览」和「执行」不会走出两套结果。
+ * `dryRun` 在只读连接上执行完全相同的匹配与差异判定并跳过所有写库操作，保证「预览」与「执行」口径一致且不产生 dead tuples。
  */
 export async function importExternalBenchmarkRows(
   rows: ExternalImportRowInput[],
@@ -5016,6 +5027,7 @@ export async function importExternalBenchmarkRows(
       const providerCache = new Map<string, Awaited<ReturnType<typeof ensureProvider>>>();
       const modelCache = new Map<string, Awaited<ReturnType<typeof ensureModelByProviderId>>>();
       const benchmarkCache = new Map<string, typeof benchmarks.$inferSelect>();
+      let virtualEntityId = 0;
 
       const [preexistingBenchmarkRows, preexistingProviderRows, existingSourceMetaRows, existingModels] = await Promise.all([
         tx.select({
@@ -5030,7 +5042,7 @@ export async function importExternalBenchmarkRows(
           mergedIntoBenchmarkId: benchmarks.mergedIntoBenchmarkId,
           createdAt: benchmarks.createdAt
         }).from(benchmarks),
-        tx.select({ slug: providers.slug, name: providers.name }).from(providers),
+        tx.select({ id: providers.id, slug: providers.slug, name: providers.name }).from(providers),
         tx
           .select({
             benchmarkId: benchmarkSourceMeta.benchmarkId,
@@ -5084,20 +5096,14 @@ export async function importExternalBenchmarkRows(
             mergedTargetByNameType.set(nameTypeLowerKey, target);
           }
         });
-      const preexistingProviderNameBySlug = new Map(preexistingProviderRows.map((row) => [row.slug, row.name]));
+      const preexistingProviderBySlug = new Map(preexistingProviderRows.map((row) => [row.slug, row]));
       const existingSourceMetaByKey = new Map(
         existingSourceMetaRows.map((row) => [`${row.benchmarkId}::${row.source}`, row])
       );
 
-      // 这里一次性把同源的全部历史行捞进内存，再在下面按槽位取最新一条。
-      // 之所以不按槽位精确查询：modelId / benchmarkId 要等下面循环里 ensureModel / ensureBenchmark
-      // 之后才确定（可能当场新建），事务开始时拿不到 id 列表。
-      // 代价是捞取量随同步次数增长（价格、速度这类指标几乎每次同步都变，都会 append 一行历史）。
-      // 走 benchmark_values_source_idx，只涉及同源行，当前规模下无感；等真的变慢了，
-      // 改成 selectDistinctOn([modelId, benchmarkId]) + orderBy(..., desc(benchTime), desc(id))，
-      // 并配一条 (source, model_id, benchmark_id, bench_time desc) 复合索引，DB 侧才一起受益。
+      // 数据库侧按 (model_id, benchmark_id) 直接取同源最新 1 条，避免将数万条历史行全量搬运进应用内存。
       const existingValueRows = await tx
-        .select({
+        .selectDistinctOn([benchmarkValues.modelId, benchmarkValues.benchmarkId], {
           id: benchmarkValues.id,
           modelId: benchmarkValues.modelId,
           benchmarkId: benchmarkValues.benchmarkId,
@@ -5109,14 +5115,28 @@ export async function importExternalBenchmarkRows(
           source: benchmarkValues.source
         })
         .from(benchmarkValues)
-        .where(inArray(benchmarkValues.source, sourceCandidates));
+        .where(inArray(benchmarkValues.source, sourceCandidates))
+        .orderBy(
+          benchmarkValues.modelId,
+          benchmarkValues.benchmarkId,
+          desc(benchmarkValues.benchTime),
+          desc(benchmarkValues.id)
+        );
 
-      // 同一 (model, benchmark) 可能有多条历史，只跟最新的那条比
+      // 同一 (model, benchmark) 兜底再按时间/id 收敛为最新一条
       const latestBySlot = new Map<string, ExistingExternalValue>();
       for (const row of existingValueRows) {
         const slotKey = `${row.modelId}:${row.benchmarkId}`;
         const current = latestBySlot.get(slotKey);
-        if (current && current.benchTime.getTime() >= row.benchTime.getTime()) continue;
+        if (
+          current
+          && (
+            current.benchTime.getTime() > row.benchTime.getTime()
+            || (current.benchTime.getTime() === row.benchTime.getTime() && current.id >= row.id)
+          )
+        ) {
+          continue;
+        }
         latestBySlot.set(slotKey, {
           id: row.id,
           benchTime: row.benchTime,
@@ -5213,20 +5233,63 @@ export async function importExternalBenchmarkRows(
         const providerKey = toProviderSlug(providerName);
         let provider = providerCache.get(providerKey);
         if (!provider) {
-          provider = await ensureProvider(providerName, { db: tx, onChanged: () => { pricingChanged = true; } });
-          providerCache.set(providerKey, provider);
-          if (preexistingProviderNameBySlug.get(provider.slug) !== provider.name) {
+          const preexistingProvider = preexistingProviderBySlug.get(providerKey);
+          if (preexistingProvider && preexistingProvider.name === providerName && typeof preexistingProvider.id === "number") {
+            provider = {
+              id: preexistingProvider.id,
+              name: preexistingProvider.name,
+              slug: preexistingProvider.slug,
+              config: {},
+              createdAt: benchTime,
+              updatedAt: benchTime
+            };
+          } else if (dryRun) {
+            virtualEntityId -= 1;
+            provider = {
+              id: preexistingProvider?.id ?? virtualEntityId,
+              name: providerName,
+              slug: providerKey,
+              config: {},
+              createdAt: benchTime,
+              updatedAt: benchTime
+            };
             publicChanged = true;
+          } else {
+            provider = await ensureProvider(providerName, { db: tx, onChanged: () => { pricingChanged = true; } });
+            if (preexistingProvider?.name !== provider.name) {
+              publicChanged = true;
+            }
           }
+          providerCache.set(providerKey, provider);
         }
 
         const modelCanonicalKey = buildModelCanonicalKey(modelName, dedupeRule);
         let model = modelCache.get(modelCanonicalKey);
         if (!model) {
-          model = await ensureModelByProviderId(
-            { providerId: provider.id, modelName, sourceModelId: row.sourceModelId ?? null },
-            { dedupeRule, db: tx, onChanged: () => { pricingChanged = true; } }
-          );
+          if (dryRun) {
+            virtualEntityId -= 1;
+            model = {
+              id: virtualEntityId,
+              providerId: provider.id,
+              modelName,
+              modelAlias: null,
+              canonicalKey: modelCanonicalKey,
+              sourceModelId: row.sourceModelId ?? null,
+              mergedIntoModelId: null,
+              totalParamsB: null,
+              activatedParamsB: null,
+              paramsIsEstimated: false,
+              paramsNote: null,
+              createdAt: benchTime
+            };
+            pricingChanged = true;
+            publicChanged = true;
+          } else {
+            model = await ensureModelByProviderId(
+              { providerId: provider.id, modelName, sourceModelId: row.sourceModelId ?? null },
+              { dedupeRule, db: tx, onChanged: () => { pricingChanged = true; } }
+            );
+          }
           modelCache.set(modelCanonicalKey, model);
         }
 
@@ -5260,7 +5323,8 @@ export async function importExternalBenchmarkRows(
                 forceLowerIsBetter: row.higherIsBetter === false,
                 dedupeRule,
                 occupiedCanonicalKeys,
-                occupiedNameTypeKeys
+                occupiedNameTypeKeys,
+                dryRun
               });
               if (upgraded) {
                 benchmark = upgraded;
@@ -5283,17 +5347,35 @@ export async function importExternalBenchmarkRows(
           }
 
           if (!benchmark) {
-            benchmark = await ensureBenchmark(
-              {
+            if (dryRun) {
+              virtualEntityId -= 1;
+              const modalities = normalizeModalities(row.modalities);
+              const forceLowerIsBetter = isLowerBetterBenchmark(benchmarkName, benchmarkType) || row.higherIsBetter === false;
+              benchmark = {
+                id: virtualEntityId,
                 benchmarkName,
                 benchmarkType,
-                unit: row.unit,
-                higherIsBetter: row.higherIsBetter,
-                modalities: row.modalities,
-                sourceBenchmarkId: row.sourceBenchmarkId ?? null
-              },
-              { dedupeRule, db: tx }
-            );
+                unit: row.unit?.trim() || "score",
+                higherIsBetter: forceLowerIsBetter ? false : (row.higherIsBetter ?? true),
+                modalities,
+                canonicalKey: benchmarkCacheKey,
+                sourceBenchmarkId: row.sourceBenchmarkId ?? null,
+                mergedIntoBenchmarkId: null,
+                createdAt: benchTime
+              };
+            } else {
+              benchmark = await ensureBenchmark(
+                {
+                  benchmarkName,
+                  benchmarkType,
+                  unit: row.unit,
+                  higherIsBetter: row.higherIsBetter,
+                  modalities: row.modalities,
+                  sourceBenchmarkId: row.sourceBenchmarkId ?? null
+                },
+                { dedupeRule, db: tx }
+              );
+            }
             occupiedCanonicalKeys.add(benchmark.canonicalKey);
             occupiedNameTypeKeys.add(
               buildBenchmarkNameTypeKey(benchmark.benchmarkName, benchmark.benchmarkType)
@@ -5328,14 +5410,18 @@ export async function importExternalBenchmarkRows(
           isLowerBetterBenchmark(benchmark.benchmarkName, benchmark.benchmarkType)
           || row.higherIsBetter === false;
         if (shouldForceLowerIsBetter && benchmark.higherIsBetter) {
-          const updatedBenchmarkResult = await tx
-            .update(benchmarks)
-            .set({ higherIsBetter: false })
-            .where(eq(benchmarks.id, benchmark.id))
-            .returning();
+          if (dryRun) {
+            benchmark = { ...benchmark, higherIsBetter: false };
+          } else {
+            const updatedBenchmarkResult = await tx
+              .update(benchmarks)
+              .set({ higherIsBetter: false })
+              .where(eq(benchmarks.id, benchmark.id))
+              .returning();
 
-          benchmark = firstResultRow<typeof benchmarks.$inferSelect>(updatedBenchmarkResult)
-            ?? { ...benchmark, higherIsBetter: false };
+            benchmark = firstResultRow<typeof benchmarks.$inferSelect>(updatedBenchmarkResult)
+              ?? { ...benchmark, higherIsBetter: false };
+          }
 
           publicChanged = true;
           syncUpdatedBenchmarkCaches(benchmark);
@@ -5487,35 +5573,37 @@ export async function importExternalBenchmarkRows(
         });
       }
 
-      for (let index = 0; index < insertRows.length; index += EXTERNAL_IMPORT_BATCH_SIZE) {
-        const chunk = insertRows.slice(index, index + EXTERNAL_IMPORT_BATCH_SIZE);
-        if (chunk.length === 0) continue;
-        await tx.insert(benchmarkValues).values(chunk);
-      }
+      if (!dryRun) {
+        for (let index = 0; index < insertRows.length; index += EXTERNAL_IMPORT_BATCH_SIZE) {
+          const chunk = insertRows.slice(index, index + EXTERNAL_IMPORT_BATCH_SIZE);
+          if (chunk.length === 0) continue;
+          await tx.insert(benchmarkValues).values(chunk);
+        }
 
-      for (const rewrite of rewriteRows) {
-        await tx
-          .update(benchmarkValues)
-          .set({ valueRaw: rewrite.valueRaw, valueNote: rewrite.valueNote })
-          .where(eq(benchmarkValues.id, rewrite.id));
-      }
+        for (const rewrite of rewriteRows) {
+          await tx
+            .update(benchmarkValues)
+            .set({ valueRaw: rewrite.valueRaw, valueNote: rewrite.valueNote })
+            .where(eq(benchmarkValues.id, rewrite.id));
+        }
 
-      const sourceMetaRows = Array.from(sourceMetaUpsertMap.values());
-      for (let index = 0; index < sourceMetaRows.length; index += EXTERNAL_IMPORT_BATCH_SIZE) {
-        const chunk = sourceMetaRows.slice(index, index + EXTERNAL_IMPORT_BATCH_SIZE);
-        if (chunk.length === 0) continue;
+        const sourceMetaRows = Array.from(sourceMetaUpsertMap.values());
+        for (let index = 0; index < sourceMetaRows.length; index += EXTERNAL_IMPORT_BATCH_SIZE) {
+          const chunk = sourceMetaRows.slice(index, index + EXTERNAL_IMPORT_BATCH_SIZE);
+          if (chunk.length === 0) continue;
 
-        await tx
-          .insert(benchmarkSourceMeta)
-          .values(chunk)
-          .onConflictDoUpdate({
-            target: [benchmarkSourceMeta.benchmarkId, benchmarkSourceMeta.source],
-            set: {
-              benchmarkType: sql`excluded.benchmark_type`,
-              modalities: sql`excluded.modalities`,
-              updatedAt: sql`now()`
-            }
-          });
+          await tx
+            .insert(benchmarkSourceMeta)
+            .values(chunk)
+            .onConflictDoUpdate({
+              target: [benchmarkSourceMeta.benchmarkId, benchmarkSourceMeta.source],
+              set: {
+                benchmarkType: sql`excluded.benchmark_type`,
+                modalities: sql`excluded.modalities`,
+                updatedAt: sql`now()`
+              }
+            });
+        }
       }
 
       // 保证新增与变化追加行全部显示（不被 preview 数量限制截断），覆盖（值未变）排在后面
@@ -5541,27 +5629,21 @@ export async function importExternalBenchmarkRows(
       };
 
       if (dryRun) {
-        throw new ExternalImportDryRunRollback(result);
+        return result;
       }
 
       if (result.publicChanged) options.onChanged?.(pricingChanged ? ENTITY_CACHE_DOMAINS : RECORD_CACHE_DOMAINS);
       return result;
     };
 
-  try {
-    const result = options.executor
-      ? await (dryRun
-        // The sentinel must leave the savepoint callback before it is caught below.
-        ? options.executor.transaction(write)
-        : write(options.executor))
-      : await withCacheMutation((result) => result.publicChanged ? (pricingChanged ? ENTITY_CACHE_DOMAINS : RECORD_CACHE_DOMAINS) : [], write);
-    return result;
-  } catch (error) {
-    if (error instanceof ExternalImportDryRunRollback) {
-      return error.result;
-    }
-    throw error;
+  if (dryRun) {
+    // 预览完全只读计算，不执行写 SQL、不开启写事务或回滚保存点，避免在数据库制造 dead tuples 与 WAL。
+    return write((options.executor ?? db) as DbTransactionClient);
   }
+
+  return options.executor
+    ? write(options.executor)
+    : withCacheMutation((result) => result.publicChanged ? (pricingChanged ? ENTITY_CACHE_DOMAINS : RECORD_CACHE_DOMAINS) : [], write);
 }
 
 function parseStructuredCsvRows(inputText: string, defaultSource: string | null): ParsedTextImportResult {

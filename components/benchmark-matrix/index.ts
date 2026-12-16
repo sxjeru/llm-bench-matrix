@@ -136,10 +136,14 @@ export {
 
 export {
   isCellTrendEligible,
+  getLazyTrendSourceTarget,
+  getLazyTrendSourceTargetFromEntries,
   buildCellTrendData,
+  buildCellTrendDataFromEntries,
   getCellTrendPopoverPosition,
   calculateVisibleTickIndices,
   ESTIMATED_TREND_POPOVER_HEIGHT,
+  type LazyTrendSourceTarget,
   type CellTrendPoint,
   type CellTrendData,
   type CellTrendPopoverPosition

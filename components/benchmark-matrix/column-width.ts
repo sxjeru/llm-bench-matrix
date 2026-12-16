@@ -23,7 +23,8 @@ import {
   MAX_MODEL_COLUMN_WIDTH,
   MIN_BENCHMARK_COLUMN_WIDTH,
   MIN_CATEGORY_COLUMN_WIDTH,
-  MIN_MODEL_COLUMN_RESIZE_WIDTH
+  MIN_MODEL_COLUMN_RESIZE_WIDTH,
+  SOURCE_ALL
 } from "./constants";
 import { formatComparisonDeltaValue } from "./formatters";
 import {
@@ -50,11 +51,13 @@ import {
   getMatrixCellValueIdentity,
   getMatrixGroupingKey,
   getModelColumnWidthKey,
+  getSourceKey,
   getSourceValueDeltaRaw,
   getSourceValueDisplayItem,
   type SourceValueMode
 } from "./utils";
 import { isSourceHeaderPrefixMatch } from "./model-matching";
+import { getLazyTrendSourceTargetFromEntries } from "./cell-trend";
 
 export type ColumnResizeState = {
   columnKey: string;
@@ -304,7 +307,8 @@ export function buildAutoModelWidthMap({
         valueNum2: row.valueNum2 ?? null,
         valueNote: row.valueNote ?? null,
         source: row.source ?? null,
-        benchTime: row.benchTime
+        benchTime: row.benchTime,
+        ...(typeof row.historyCount === "number" && row.historyCount > 1 ? { historyCount: row.historyCount } : {})
       };
 
       if (!entriesByGroup.has(groupKey)) {
@@ -364,11 +368,22 @@ export function buildAutoModelWidthMap({
       const valueIdentitySet = new Set(uniqueEntries.map((entry) => getMatrixCellValueIdentity(entry)));
       const noteText = (preferredEntry.valueNote ?? "").trim();
       const hasMeaningfulMultipleValues = uniqueEntries.length > 1 && valueIdentitySet.size > 1;
-      const showQuestionMarkIcon = hasMeaningfulMultipleValues || (noteText.length > 0 && noteText.toLowerCase() !== "x");
       const groupHigherIsBetter = higherIsBetterByGroup.get(groupKey) ?? true;
-      const sourceValueItem = hasMeaningfulMultipleValues
+      const sourceValueItem = displaySourceValuesInCells && hasMeaningfulMultipleValues
         ? getSourceValueDisplayItem(uniqueEntries, activeSource, groupHigherIsBetter, sourceValueMode)
         : null;
+      const shouldRenderSourceValues = Boolean(sourceValueItem);
+      const hasRemoteHistory =
+        getLazyTrendSourceTargetFromEntries(uniqueEntries, activeSource, rowAggregateContext?.benchmarkName) !== null;
+      const activeSourceEntries = activeSource !== SOURCE_ALL
+        ? uniqueEntries.filter((entry) => getSourceKey(entry.source) === activeSource)
+        : [];
+      const hasMultipleActiveSourceValues = activeSource !== SOURCE_ALL && (
+        activeSourceEntries.length > 1 || hasRemoteHistory
+      );
+      const showQuestionMarkIcon = shouldRenderSourceValues
+        ? ((noteText.length > 0 && noteText.toLowerCase() !== "x") || hasMultipleActiveSourceValues)
+        : (hasMeaningfulMultipleValues || hasRemoteHistory || (noteText.length > 0 && noteText.toLowerCase() !== "x"));
       const sourceDeltaRaw = displaySourceValueDeltasInCells && hasMeaningfulMultipleValues
         ? getSourceValueDeltaRaw(entries, activeSource, groupHigherIsBetter, sourceValueMode, rowAggregateContext)
         : null;
