@@ -2225,16 +2225,26 @@ describe("ScatterCanvas", () => {
     expect(labels).toEqual(dataset.points.map((point) => point.modelName));
   });
 
-  test("图表根 svg 保留 tabindex=0，且内部 z-index 分层容器不再附带 tabindex=-1", () => {
+  test("图表根 svg 保留 tabindex=0，且内部 z-index 分层容器不会引入可 Tab 焦点或焦点框", () => {
     const { container } = renderCanvas();
 
     const surface = container.querySelector(".recharts-surface");
     expect(surface?.getAttribute("tabindex")).toBe("0");
 
-    // Recharts 3.10 及更早版本曾给 z-index 分层 <g> 加上 tabindex=-1，导致点击图表时触发整图焦点框；
-    // 3.11.0 起上游已移除裸 <g> 上的 tabIndex，仅保留根 svg 的 tabindex=0（配合 globals.css 的 :focus / :focus-visible）。
-    const focusableLayers = container.querySelectorAll('.recharts-surface [tabindex="-1"]');
-    expect(focusableLayers.length).toBe(0);
+    // 内部不应有可被 Tab 切入的后代元素
+    const tabbableChildren = container.querySelectorAll('.recharts-surface [tabindex="0"]');
+    expect(tabbableChildren.length).toBe(0);
+
+    // Recharts 3.11.3 给 z-index portal <g> 附带 tabindex=-1（防止 Chromium 把带 focusin 监听的 portal 容器变成可 Tab），
+    // 同时自带 outline: none（配合 globals.css 的 `.scatter-chart-surface :focus` / `:focus-visible` 避免点击时出现整图焦点框）。
+    const focusableLayers = Array.from(
+      container.querySelectorAll<SVGElement>('.recharts-surface [tabindex="-1"]')
+    );
+    expect(focusableLayers.length).toBeGreaterThan(0);
+    for (const layer of focusableLayers) {
+      expect(layer.tagName.toLowerCase()).toBe("g");
+      expect(layer.style.outlineStyle).toBe("none");
+    }
   });
 
   test("钉住标记用模型自己的品牌色，不画白环", () => {
