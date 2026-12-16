@@ -155,7 +155,13 @@ export const benchmarkValues = pgTable(
       table.benchTime
     ),
     benchmarkTimeIdx: index("benchmark_values_benchmark_time_idx").on(table.benchmarkId, table.benchTime),
-    sourceIdx: index("benchmark_values_source_idx").on(table.source)
+    sourceModelBenchTimeIdDescIdx: index("benchmark_values_source_model_bench_time_id_desc_idx").on(
+      table.source,
+      table.modelId,
+      table.benchmarkId,
+      table.benchTime.desc(),
+      table.id.desc()
+    )
   })
 );
 

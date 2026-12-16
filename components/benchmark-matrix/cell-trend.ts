@@ -92,9 +92,60 @@ function getValidTrendEntries(cell: MatrixCell, activeSource?: string): {
   return null;
 }
 
+export type LazyTrendSourceTarget = {
+  recordId: number;
+  count: number;
+  source: string;
+};
+
+/**
+ * 判断该单元格是否符合「点击时按需懒加载单槽位历史」的条件：
+ * - 非 AA 复合大指数；
+ * - 本地快照只有最新 1 条记录（未携带完整历史），但 `historyCount > 1` 且带合法 `recordId`；
+ * - 在当前 activeSource 视角下只有单一合法来源（避免在 ALL 视图下混杂多个不同源）。
+ */
+export function getLazyTrendSourceTarget(
+  cell?: MatrixCell | null,
+  activeSource?: string,
+  benchmarkName?: string
+): LazyTrendSourceTarget | null {
+  if (!cell) return null;
+  if (benchmarkName && isAaMajorIndexBenchmark(benchmarkName)) {
+    return null;
+  }
+  if (getValidTrendEntries(cell, activeSource) !== null) {
+    return null;
+  }
+
+  const allEntries = cell.allEntries || [];
+  if (allEntries.length === 0) return null;
+
+  if (activeSource && activeSource !== SOURCE_ALL) {
+    const matching = allEntries.filter((entry) => getSourceKey(entry.source) === activeSource);
+    const target = matching.find((entry) => (entry.historyCount ?? 0) > 1 && typeof entry.recordId === "number");
+    if (!target || typeof target.recordId !== "number") return null;
+    return {
+      recordId: target.recordId,
+      count: target.historyCount!,
+      source: activeSource
+    };
+  }
+
+  const distinctSources = Array.from(new Set(allEntries.map((entry) => getSourceKey(entry.source))));
+  if (distinctSources.length !== 1) return null;
+
+  const target = allEntries.find((entry) => (entry.historyCount ?? 0) > 1 && typeof entry.recordId === "number");
+  if (!target || typeof target.recordId !== "number") return null;
+  return {
+    recordId: target.recordId,
+    count: target.historyCount!,
+    source: distinctSources[0]!
+  };
+}
+
 /**
  * 判断单元格是否符合展开时间折线图的条件：
- * 有多个值且全部为同一 source（且具备有效的时间戳与数值）。
+ * 有多个值（或具备单槽位可懒加载历史标记）且全部为同一 source（且具备有效的时间戳与数值）。
  * AA 三大指数等版本间不可比的指标不允许展开折线图。
  */
 export function isCellTrendEligible(
@@ -106,28 +157,34 @@ export function isCellTrendEligible(
   if (benchmarkName && isAaMajorIndexBenchmark(benchmarkName)) {
     return false;
   }
-  return getValidTrendEntries(cell, activeSource) !== null;
+  return getValidTrendEntries(cell, activeSource) !== null
+    || getLazyTrendSourceTarget(cell, activeSource, benchmarkName) !== null;
 }
 
 /**
- * 构建单元格时间折线图数据集
+ * 从已加载的同一来源记录集合构建单元格时间折线图数据集
  */
-export function buildCellTrendData(
+export function buildCellTrendDataFromEntries(
   matrixRow: { benchmark: string; category: string; higherIsBetter: boolean },
   modelName: string,
-  cell: MatrixCell,
-  activeSource?: string
+  entries: readonly MatrixCellEntry[],
+  source: string
 ): CellTrendData | null {
   if (isAaMajorIndexBenchmark(matrixRow.benchmark)) {
     return null;
   }
-  const result = getValidTrendEntries(cell, activeSource);
-  if (!result) return null;
 
-  const { entries, source } = result;
+  const validEntries = entries.filter((entry) => {
+    if (entry.valueNum === null || !Number.isFinite(entry.valueNum)) return false;
+    if (!entry.benchTime) return false;
+    const time = new Date(entry.benchTime).getTime();
+    return !Number.isNaN(time);
+  });
+
+  if (validEntries.length < 2) return null;
 
   // 按时间升序排列
-  const sorted = [...entries].sort((a, b) => {
+  const sorted = [...validEntries].sort((a, b) => {
     const timeA = new Date(a.benchTime!).getTime();
     const timeB = new Date(b.benchTime!).getTime();
     return timeA - timeB;
@@ -186,6 +243,24 @@ export function buildCellTrendData(
     maxScore,
     scoreDelta
   };
+}
+
+/**
+ * 构建单元格时间折线图数据集
+ */
+export function buildCellTrendData(
+  matrixRow: { benchmark: string; category: string; higherIsBetter: boolean },
+  modelName: string,
+  cell: MatrixCell,
+  activeSource?: string
+): CellTrendData | null {
+  if (isAaMajorIndexBenchmark(matrixRow.benchmark)) {
+    return null;
+  }
+  const result = getValidTrendEntries(cell, activeSource);
+  if (!result) return null;
+
+  return buildCellTrendDataFromEntries(matrixRow, modelName, result.entries, result.source);
 }
 
 /**

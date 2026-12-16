@@ -2,9 +2,9 @@ import { toMatrixInputRow } from "@/components/benchmark-matrix/map-row";
 import { hasPublicModelPriceData, type ModelPriceInfo } from "@/components/benchmark-matrix/types";
 import { getCacheVersions } from "@/lib/cache-versions";
 import {
-  getDashboardRows,
   getDashboardStats,
   getModelParamsRows,
+  getPublicSnapshotRows,
   getSettings,
   getSourceOptions
 } from "@/lib/db/queries";
@@ -93,7 +93,7 @@ export async function loadPublicDashboardSnapshot(
 ): Promise<PublicDashboardSnapshot> {
   const resolved = versions ?? await getPublicDashboardSnapshotVersions();
   const [rows, sourceOptions, stats, modelPrices, modelParams, settings] = await Promise.all([
-    getDashboardRows(null, null, resolved.dashboard),
+    getPublicSnapshotRows(resolved.dashboard),
     getSourceOptions(resolved.dashboard),
     getDashboardStats(null, resolved.dashboard),
     getModelPricingRows(resolved.pricing),

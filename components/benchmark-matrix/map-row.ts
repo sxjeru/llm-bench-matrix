@@ -76,5 +76,9 @@ export function toMatrixInputRow(row: DashboardRow): MatrixInputRow {
     mapped.updatedAt = row.updatedAt;
   }
 
+  if (typeof row.historyCount === "number" && row.historyCount > 1) {
+    mapped.historyCount = row.historyCount;
+  }
+
   return mapped;
 }

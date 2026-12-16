@@ -6,6 +6,7 @@ import { BenchmarkMatrix } from "@/components/benchmark-matrix";
 import {
   buildCellTrendData,
   getCellTrendPopoverPosition,
+  getLazyTrendSourceTarget,
   calculateVisibleTickIndices,
   ESTIMATED_TREND_POPOVER_HEIGHT,
   isCellTrendEligible
@@ -750,6 +751,136 @@ describe("BenchmarkMatrix question mark trend chart interaction", () => {
     expect(panel).not.toBeNull();
     expect(panel).toHaveTextContent("0.001");
     expect(panel).toHaveTextContent("0"); // delta is 0
+  });
+
+  test("lazy history cell shows compact tooltip hint and fetches cell-history on click with client caching", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        entries: [
+          {
+            recordId: 901,
+            valueRaw: "12.0",
+            valueNum: 12,
+            valueNum2: null,
+            valueNote: null,
+            source: "text:Artificial Analysis",
+            benchTime: "2026-11-01T00:00:00.000Z"
+          },
+          {
+            recordId: 902,
+            valueRaw: "10.5",
+            valueNum: 10.5,
+            valueNum2: null,
+            valueNote: null,
+            source: "text:Artificial Analysis",
+            benchTime: "2026-11-11T00:00:00.000Z"
+          }
+        ]
+      })
+    } as Response);
+
+    try {
+      const rows = [
+        {
+          recordId: 902,
+          providerName: "OpenAI",
+          modelName: "GPT-OSS-120B",
+          benchmarkName: "Time To First Answer Token (v3)",
+          benchmarkType: "Performance",
+          higherIsBetter: false,
+          benchmarkCanonicalKey: "ttfa-v3:performance",
+          benchTime: "2026-11-11T00:00:00.000Z",
+          valueRaw: "10.5",
+          valueNum: 10.5,
+          valueNote: null,
+          source: "text:Artificial Analysis",
+          historyCount: 15
+        }
+      ];
+
+      const { container } = await renderReady(
+        <BenchmarkMatrix rows={[...rows]} allRows={[...rows]} />
+      );
+
+      // Performance 行在 All 页签默认隐藏低覆盖下不展示，切换到 Artificial Analysis 页签查看
+      fireEvent.click(screen.getByRole("tab", { name: "Artificial Analysis" }));
+      await flushQueuedStateUpdates();
+
+      // 首屏及切换页签后绝不自动拉取历史接口
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const trigger = container.querySelector('[data-cell-trend-trigger="1"]');
+      expect(trigger).not.toBeNull();
+
+      // 悬浮提示不渲染“存在多条记录”冗长列表，仅显示历史总数和点击提示
+      fireEvent.mouseEnter(trigger!);
+      expect(await screen.findByText(/共有 15 条历史记录/)).toBeInTheDocument();
+      expect(screen.queryByText("存在多条记录")).not.toBeInTheDocument();
+
+      // 点击问号才按需请求 /api/public/records/cell-history?recordId=902
+      fireEvent.click(trigger!);
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(fetchSpy.mock.calls[0]?.[0]).toBe("/api/public/records/cell-history?recordId=902");
+      });
+
+      const panel = await waitFor(() => {
+        const el = container.querySelector('[data-cell-trend-panel="Time To First Answer Token (v3)"]');
+        expect(el).not.toBeNull();
+        expect(el).toHaveTextContent("12.0");
+        expect(el).toHaveTextContent("10.5");
+        return el!;
+      });
+      expect(panel).toHaveTextContent("-1.5");
+
+      // 关闭后再打开同一个格子：复用客户端缓存，不再重复请求
+      fireEvent.click(screen.getByRole("button", { name: "关闭趋势浮窗" }));
+      fireEvent.click(trigger!);
+      await waitFor(() => {
+        expect(container.querySelector('[data-cell-trend-panel="Time To First Answer Token (v3)"]')).toHaveTextContent("10.5");
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("getLazyTrendSourceTarget respects activeSource scoping and blocks AA major indices", () => {
+    const aaLazyCell: Partial<MatrixCell> = {
+      allEntries: [
+        {
+          recordId: 101,
+          valueRaw: "10.5",
+          valueNum: 10.5,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:Artificial Analysis",
+          benchTime: "2026-11-11T00:00:00.000Z",
+          historyCount: 15
+        },
+        {
+          recordId: 102,
+          valueRaw: "11.0",
+          valueNum: 11.0,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:Paper",
+          benchTime: "2026-11-01T00:00:00.000Z"
+        }
+      ]
+    };
+
+    expect(getLazyTrendSourceTarget(aaLazyCell as MatrixCell, "__all__", "Time To First Token (v3)")).toBeNull();
+    expect(isCellTrendEligible(aaLazyCell as MatrixCell, "__all__", "Time To First Token (v3)")).toBe(false);
+
+    expect(getLazyTrendSourceTarget(aaLazyCell as MatrixCell, "text:Artificial Analysis", "Time To First Token (v3)")).toEqual({
+      recordId: 101,
+      count: 15,
+      source: "text:Artificial Analysis"
+    });
+    expect(isCellTrendEligible(aaLazyCell as MatrixCell, "text:Artificial Analysis", "Time To First Token (v3)")).toBe(true);
+    expect(isCellTrendEligible(aaLazyCell as MatrixCell, "text:Artificial Analysis", "AA Intelligence Index")).toBe(false);
   });
 });
 

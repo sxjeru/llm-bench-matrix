@@ -85,6 +85,13 @@
       "when": 1794960000000,
       "tag": "0011_benchmark_value_precision",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797422400000,
+      "tag": "0012_aa_cleanup_and_indexes",
+      "breakpoints": true
     }
   ]
 }

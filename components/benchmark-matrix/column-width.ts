@@ -304,7 +304,8 @@ export function buildAutoModelWidthMap({
         valueNum2: row.valueNum2 ?? null,
         valueNote: row.valueNote ?? null,
         source: row.source ?? null,
-        benchTime: row.benchTime
+        benchTime: row.benchTime,
+        ...(typeof row.historyCount === "number" && row.historyCount > 1 ? { historyCount: row.historyCount } : {})
       };
 
       if (!entriesByGroup.has(groupKey)) {
@@ -364,7 +365,8 @@ export function buildAutoModelWidthMap({
       const valueIdentitySet = new Set(uniqueEntries.map((entry) => getMatrixCellValueIdentity(entry)));
       const noteText = (preferredEntry.valueNote ?? "").trim();
       const hasMeaningfulMultipleValues = uniqueEntries.length > 1 && valueIdentitySet.size > 1;
-      const showQuestionMarkIcon = hasMeaningfulMultipleValues || (noteText.length > 0 && noteText.toLowerCase() !== "x");
+      const hasRemoteHistory = uniqueEntries.some((entry) => (entry.historyCount ?? 0) > 1);
+      const showQuestionMarkIcon = hasMeaningfulMultipleValues || hasRemoteHistory || (noteText.length > 0 && noteText.toLowerCase() !== "x");
       const groupHigherIsBetter = higherIsBetterByGroup.get(groupKey) ?? true;
       const sourceValueItem = hasMeaningfulMultipleValues
         ? getSourceValueDisplayItem(uniqueEntries, activeSource, groupHigherIsBetter, sourceValueMode)
