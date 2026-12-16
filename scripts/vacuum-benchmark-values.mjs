@@ -206,6 +206,11 @@ async function run() {
                   CASE WHEN bv.source IN ('text:Artificial Analysis', 'Artificial Analysis') THEN 'text:Artificial Analysis' ELSE bv.source END
                 ORDER BY bv.bench_time ASC, bv.id ASC
               ) AS prev_time,
+              LAG(bv.value_raw) OVER (
+                PARTITION BY bv.model_id, bv.benchmark_id,
+                  CASE WHEN bv.source IN ('text:Artificial Analysis', 'Artificial Analysis') THEN 'text:Artificial Analysis' ELSE bv.source END
+                ORDER BY bv.bench_time ASC, bv.id ASC
+              ) AS prev_raw,
               LAG(bv.value_num) OVER (
                 PARTITION BY bv.model_id, bv.benchmark_id,
                   CASE WHEN bv.source IN ('text:Artificial Analysis', 'Artificial Analysis') THEN 'text:Artificial Analysis' ELSE bv.source END
@@ -227,6 +232,7 @@ async function run() {
           SELECT id, model_id, benchmark_id, bench_time, value_raw, value_num, value_num2, value_note, source, created_at
           FROM ordered o
           WHERE o.prev_time IS NOT NULL
+            AND o.value_raw IS NOT DISTINCT FROM o.prev_raw
             AND o.value_num IS NOT DISTINCT FROM o.prev_num
             AND o.value_num2 IS NOT DISTINCT FROM o.prev_num2
             AND COALESCE(NULLIF(btrim(o.value_note), ''), '') = COALESCE(NULLIF(btrim(o.prev_note), ''), '')

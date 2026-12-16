@@ -52,7 +52,8 @@ describe("getCellHistoryByRecordId AA source unification", () => {
   });
 
   test("anchors on unprefixed AA source still fetch both AA variants and normalize output source", async () => {
-    state.anchorRows = [{ modelId: 10, benchmarkId: 20, source: "Artificial Analysis" }];
+    const anchorBenchTime = new Date("2026-11-10T00:00:00.000Z");
+    state.anchorRows = [{ modelId: 10, benchmarkId: 20, source: "Artificial Analysis", benchTime: anchorBenchTime }];
     // DESC order returned by DB; implementation reverses to ASC
     state.historyRows = [
       {
@@ -98,16 +99,20 @@ describe("getCellHistoryByRecordId AA source unification", () => {
     ]);
 
     const historyWhereQuery = dialect.sqlToQuery(state.capturedWhere[1] as never);
+    expect(historyWhereQuery.sql).toContain('"value_num" is not null');
+    expect(historyWhereQuery.sql).toContain('"bench_time" <=');
+    expect(historyWhereQuery.params).toContain(anchorBenchTime.toISOString());
     expect(historyWhereQuery.params).toContain("text:Artificial Analysis");
     expect(historyWhereQuery.params).toContain("Artificial Analysis");
   });
 
   test("non-AA source preserves exact source filter and original source label", async () => {
-    state.anchorRows = [{ modelId: 11, benchmarkId: 21, source: "text:LMSYS" }];
+    const anchorBenchTime = new Date("2026-11-05T00:00:00.000Z");
+    state.anchorRows = [{ modelId: 11, benchmarkId: 21, source: "text:LMSYS", benchTime: anchorBenchTime }];
     state.historyRows = [
       {
         recordId: 5,
-        benchTime: new Date("2026-11-05T00:00:00.000Z"),
+        benchTime: anchorBenchTime,
         valueRaw: "1300",
         valueNum: "1300.000000",
         valueNum2: null,
@@ -121,6 +126,8 @@ describe("getCellHistoryByRecordId AA source unification", () => {
     expect(entries![0]!.source).toBe("text:LMSYS");
 
     const historyWhereQuery = dialect.sqlToQuery(state.capturedWhere[1] as never);
-    expect(historyWhereQuery.params).toEqual([11, 21, "text:LMSYS"]);
+    expect(historyWhereQuery.sql).toContain('"value_num" is not null');
+    expect(historyWhereQuery.sql).toContain('"bench_time" <=');
+    expect(historyWhereQuery.params).toEqual([11, 21, anchorBenchTime.toISOString(), "text:LMSYS"]);
   });
 });

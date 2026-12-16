@@ -1,4 +1,4 @@
-import { and, count, countDistinct, desc, eq, inArray, isNotNull, isNull, not, or, sql } from "drizzle-orm";
+import { and, count, countDistinct, desc, eq, inArray, isNotNull, isNull, lte, not, or, sql } from "drizzle-orm";
 import { unionAll } from "drizzle-orm/pg-core";
 import { db } from "@/lib/db/client";
 import { benchmarkSourceMeta, benchmarkValues, benchmarks, models, providers, settings } from "@/lib/db/schema";
@@ -385,7 +385,8 @@ async function loadCellHistoryByRecordId(recordId: number): Promise<CellHistoryE
     .select({
       modelId: benchmarkValues.modelId,
       benchmarkId: benchmarkValues.benchmarkId,
-      source: benchmarkValues.source
+      source: benchmarkValues.source,
+      benchTime: benchmarkValues.benchTime
     })
     .from(benchmarkValues)
     .innerJoin(models, eq(benchmarkValues.modelId, models.id))
@@ -424,6 +425,8 @@ async function loadCellHistoryByRecordId(recordId: number): Promise<CellHistoryE
       and(
         eq(benchmarkValues.modelId, anchor.modelId),
         eq(benchmarkValues.benchmarkId, anchor.benchmarkId),
+        isNotNull(benchmarkValues.valueNum),
+        ...(anchor.benchTime instanceof Date ? [lte(benchmarkValues.benchTime, anchor.benchTime)] : []),
         sourceCondition
       )
     )

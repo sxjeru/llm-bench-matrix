@@ -132,6 +132,7 @@ BEGIN
     SELECT
       bv.id,
       bv.bench_time,
+      bv.value_raw,
       bv.value_num,
       bv.value_num2,
       bv.value_note,
@@ -139,6 +140,10 @@ BEGIN
         PARTITION BY bv.model_id, bv.benchmark_id, bv.source
         ORDER BY bv.bench_time ASC, bv.id ASC
       ) AS prev_time,
+      LAG(bv.value_raw) OVER (
+        PARTITION BY bv.model_id, bv.benchmark_id, bv.source
+        ORDER BY bv.bench_time ASC, bv.id ASC
+      ) AS prev_raw,
       LAG(bv.value_num) OVER (
         PARTITION BY bv.model_id, bv.benchmark_id, bv.source
         ORDER BY bv.bench_time ASC, bv.id ASC
@@ -158,6 +163,7 @@ BEGIN
   USING ordered o
   WHERE bv.id = o.id
     AND o.prev_time IS NOT NULL
+    AND o.value_raw IS NOT DISTINCT FROM o.prev_raw
     AND o.value_num IS NOT DISTINCT FROM o.prev_num
     AND o.value_num2 IS NOT DISTINCT FROM o.prev_num2
     AND COALESCE(NULLIF(btrim(o.value_note), ''), '') = COALESCE(NULLIF(btrim(o.prev_note), ''), '')

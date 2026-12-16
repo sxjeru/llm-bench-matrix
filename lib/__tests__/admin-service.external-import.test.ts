@@ -1,4 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
+import { sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const dbClientMock = vi.hoisted(() => ({ db: {} as unknown }));
 
@@ -107,36 +109,78 @@ function createDbMock(
     rewrites: [] as Array<Record<string, unknown>>,
     benchmarkUpdates: [] as Array<Record<string, unknown>>,
     sourceMetaRows: [] as Array<Record<string, unknown>>,
-    createdBenchmarkNames: [] as string[]
+    createdBenchmarkNames: [] as string[],
+    distinctOnSqlFragments: [] as string[],
+    distinctOrderBySqlFragments: [] as string[]
   };
 
   let nextId = 900;
+  const dialect = new PgDialect();
+  const SQL_COL_TO_FIELD: Record<string, keyof ExistingValueRow> = {
+    id: "id",
+    model_id: "modelId",
+    benchmark_id: "benchmarkId",
+    bench_time: "benchTime",
+    value_raw: "valueRaw",
+    value_num: "valueNum",
+    value_num2: "valueNum2",
+    value_note: "valueNote",
+    source: "source"
+  };
 
-  const selectDistinctOn = vi.fn((_distinctCols: unknown, selection?: Record<string, unknown>) => {
+  const extractOrderSpec = (fragment: string): { field: keyof ExistingValueRow | null; desc: boolean } => {
+    const match = fragment.match(/"([^"]+)"(?:\s+(asc|desc))?$/i);
+    const colName = match?.[1] ?? "";
+    return {
+      field: SQL_COL_TO_FIELD[colName] ?? null,
+      desc: (match?.[2] ?? "").toLowerCase() === "desc"
+    };
+  };
+
+  const selectDistinctOn = vi.fn((distinctCols: unknown, selection?: Record<string, unknown>) => {
     const keys = selection ? Object.keys(selection) : [];
+    const distinctList = Array.isArray(distinctCols) ? distinctCols : [distinctCols];
+    const distinctFragments = distinctList.map((col) => dialect.sqlToQuery(sql`${col}`).sql);
+    captured.distinctOnSqlFragments.push(...distinctFragments);
+
     return {
       from: vi.fn((table: unknown) => {
         if (table === benchmarkValues) {
-          const resolveRows = () => {
-            const grouped = new Map<string, ExistingValueRow>();
-            for (const row of existingValues) {
-              const slotKey = `${row.modelId}:${row.benchmarkId}`;
-              const current = grouped.get(slotKey);
-              if (
-                !current
-                || row.benchTime.getTime() > current.benchTime.getTime()
-                || (row.benchTime.getTime() === current.benchTime.getTime() && row.id > current.id)
-              ) {
-                grouped.set(slotKey, row);
-              }
-            }
-            return Array.from(grouped.values());
-          };
-
-          const result = resolveRows();
           return {
             where: vi.fn(() => ({
-              orderBy: vi.fn().mockResolvedValue(result)
+              orderBy: vi.fn(async (...orderArgs: unknown[]) => {
+                const orderFragments = orderArgs.map((arg) => dialect.sqlToQuery(sql`${arg}`).sql);
+                captured.distinctOrderBySqlFragments.push(...orderFragments);
+
+                const orderSpecs = orderFragments.map(extractOrderSpec);
+                const sorted = [...existingValues].sort((left, right) => {
+                  for (const spec of orderSpecs) {
+                    if (!spec.field) continue;
+                    const a = left[spec.field];
+                    const b = right[spec.field];
+                    const aVal = a instanceof Date ? a.getTime() : (a ?? "");
+                    const bVal = b instanceof Date ? b.getTime() : (b ?? "");
+                    if (aVal === bVal) continue;
+                    const cmp = aVal < bVal ? -1 : 1;
+                    return spec.desc ? -cmp : cmp;
+                  }
+                  return 0;
+                });
+
+                const distinctFields = distinctFragments
+                  .map((fragment) => extractOrderSpec(fragment).field)
+                  .filter((field): field is keyof ExistingValueRow => field !== null);
+
+                const seen = new Set<string>();
+                const deduped: ExistingValueRow[] = [];
+                for (const row of sorted) {
+                  const key = distinctFields.map((field) => String(row[field] ?? "")).join("::");
+                  if (seen.has(key)) continue;
+                  seen.add(key);
+                  deduped.push(row);
+                }
+                return deduped;
+              })
             }))
           };
         }
@@ -999,20 +1043,43 @@ describe("importExternalBenchmarkRows", () => {
 
   test("同槽位有多条历史时通过 DISTINCT ON 只取最新一条用于比对", async () => {
     const existing = makeBenchmarkRow({ id: 20 });
+    const otherBench = makeBenchmarkRow({
+      id: 21,
+      benchmarkName: "GSM8K",
+      canonicalKey: "gsm8k::knowledge"
+    });
     const { mock, importExternalBenchmarkRows } = await setup({
-      existingBenchmark: existing,
+      existingBenchmarks: [existing, otherBench],
       existingValues: [
         existingValue({
           id: 500,
+          benchmarkId: 20,
           benchTime: new Date("2026-10-01T00:00:00.000Z"),
           valueRaw: "70.0",
           valueNum: "70.000000"
         }),
         existingValue({
           id: 501,
+          benchmarkId: 20,
+          benchTime: new Date("2026-10-10T00:00:00.000Z"),
+          valueRaw: "75.0",
+          valueNum: "75.000000"
+        }),
+        // 同时间戳按 id DESC 打破平局（502 胜过 501）
+        existingValue({
+          id: 502,
+          benchmarkId: 20,
           benchTime: new Date("2026-10-10T00:00:00.000Z"),
           valueRaw: "80.0",
           valueNum: "80.000000"
+        }),
+        // 另一 benchmark 的更新记录，验证 DISTINCT ON 包含 benchmark_id 不会跨指标误折叠
+        existingValue({
+          id: 503,
+          benchmarkId: 21,
+          benchTime: new Date("2026-10-15T00:00:00.000Z"),
+          valueRaw: "99.0",
+          valueNum: "99.000000"
         })
       ]
     });
@@ -1023,6 +1090,16 @@ describe("importExternalBenchmarkRows", () => {
     );
 
     expect(mock.db.selectDistinctOn).toHaveBeenCalledTimes(1);
+    expect(mock.captured.distinctOnSqlFragments).toEqual([
+      '"benchmark_values"."model_id"',
+      '"benchmark_values"."benchmark_id"'
+    ]);
+    expect(mock.captured.distinctOrderBySqlFragments).toEqual([
+      '"benchmark_values"."model_id"',
+      '"benchmark_values"."benchmark_id"',
+      '"benchmark_values"."bench_time" desc',
+      '"benchmark_values"."id" desc'
+    ]);
     expect(result.unchanged).toBe(1);
     expect(result.appended).toBe(0);
     expect(mock.captured.insertedValues).toHaveLength(0);
