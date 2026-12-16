@@ -4972,7 +4972,7 @@ function buildSourceLookupCandidates(source: string): string[] {
  *   不是重复观测；把新版本标签回写到旧行会篡改历史
  * - 有且数值不同 → 追加一行，旧行留作历史
  *
- * `dryRun` 走完全相同的判定逻辑后回滚，保证「预览」和「执行」不会走出两套结果。
+ * `dryRun` 在只读连接上执行完全相同的匹配与差异判定并跳过所有写库操作，保证「预览」与「执行」口径一致且不产生 dead tuples。
  */
 export async function importExternalBenchmarkRows(
   rows: ExternalImportRowInput[],

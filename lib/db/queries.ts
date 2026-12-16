@@ -55,7 +55,8 @@ export type CellHistoryEntry = {
   benchTime: string;
 };
 
-const AA_SOURCE_VALUES = ["text:Artificial Analysis", "Artificial Analysis"] as const;
+const AA_CANONICAL_SOURCE = "text:Artificial Analysis";
+const AA_SOURCE_VALUES = [AA_CANONICAL_SOURCE, "Artificial Analysis"] as const;
 const MAX_CELL_HISTORY_ENTRIES = 500;
 
 const SOURCE_EMPTY_KEY = "__EMPTY__";
@@ -275,7 +276,7 @@ async function loadPublicSnapshotRows(): Promise<DashboardRow[]> {
     valueNum: benchmarkValues.valueNum,
     valueNum2: benchmarkValues.valueNum2,
     valueNote: benchmarkValues.valueNote,
-    source: benchmarkValues.source,
+    source: sql<string | null>`CASE WHEN btrim(${benchmarkValues.source}) IN ('text:Artificial Analysis', 'Artificial Analysis') THEN 'text:Artificial Analysis' ELSE ${benchmarkValues.source} END`.as("snapshot_source"),
     updatedAt: sql<Date>`${benchmarkValues.createdAt}`.as("snapshot_updated_at")
   };
 
@@ -302,11 +303,12 @@ async function loadPublicSnapshotRows(): Promise<DashboardRow[]> {
       )
     );
 
+  // 已限定在 isAaSource 分支内，按 (model_id, benchmark_id) 分区，统一合并两种 AA source 历史写法
   const aaCollapsedSubquery = db
     .select({
       ...sharedSnapshotColumns,
-      rn: sql<number>`row_number() over (partition by ${benchmarkValues.modelId}, ${benchmarkValues.benchmarkId}, ${benchmarkValues.source} order by ${benchmarkValues.benchTime} desc, ${benchmarkValues.id} desc)`.as("rn"),
-      historyCount: sql<number>`count(${benchmarkValues.valueNum}) over (partition by ${benchmarkValues.modelId}, ${benchmarkValues.benchmarkId}, ${benchmarkValues.source})::int`.as("history_count")
+      rn: sql<number>`row_number() over (partition by ${benchmarkValues.modelId}, ${benchmarkValues.benchmarkId} order by ${benchmarkValues.benchTime} desc, ${benchmarkValues.id} desc)`.as("rn"),
+      historyCount: sql<number>`count(${benchmarkValues.valueNum}) over (partition by ${benchmarkValues.modelId}, ${benchmarkValues.benchmarkId})::int`.as("history_count")
     })
     .from(benchmarkValues)
     .innerJoin(models, eq(benchmarkValues.modelId, models.id))
@@ -396,9 +398,12 @@ async function loadCellHistoryByRecordId(recordId: number): Promise<CellHistoryE
   if (!anchor) return null;
 
   const trimmedSource = anchor.source?.trim() ?? "";
-  const sourceCondition = trimmedSource.length > 0
-    ? eq(benchmarkValues.source, anchor.source!)
-    : or(isNull(benchmarkValues.source), eq(benchmarkValues.source, ""));
+  const isAaAnchor = (AA_SOURCE_VALUES as readonly string[]).includes(trimmedSource);
+  const sourceCondition = isAaAnchor
+    ? inArray(benchmarkValues.source, [...AA_SOURCE_VALUES])
+    : trimmedSource.length > 0
+      ? eq(benchmarkValues.source, anchor.source!)
+      : or(isNull(benchmarkValues.source), eq(benchmarkValues.source, ""));
 
   const rows = await db
     .select({
@@ -429,7 +434,7 @@ async function loadCellHistoryByRecordId(recordId: number): Promise<CellHistoryE
     valueNum: toNullableNumber(row.valueNum),
     valueNum2: toNullableNumber(row.valueNum2),
     valueNote: row.valueNote,
-    source: row.source,
+    source: isAaAnchor ? AA_CANONICAL_SOURCE : row.source,
     benchTime: row.benchTime.toISOString()
   }));
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { X, TrendingUp, TrendingDown, Minus } from "lucide-react";
 import {
   CartesianGrid,
@@ -38,7 +38,7 @@ export function CellTrendPanel({
   onRetry,
   meta
 }: CellTrendPanelProps) {
-  const chartHostRef = useRef<HTMLDivElement | null>(null);
+  const [chartHostNode, setChartHostNode] = useState<HTMLDivElement | null>(null);
   const [chartWidth, setChartWidth] = useState(0);
 
   // 监听 ESC 键关闭
@@ -53,13 +53,12 @@ export function CellTrendPanel({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
-  // 容器尺寸测量（与现有 charts.tsx 一致的 ResizeObserver 显式尺寸模式）
+  // 容器尺寸测量：在 chartHostNode 实际挂载时绑定（兼容懒加载时先显示 loading 再渲染图表的切换）
   useEffect(() => {
-    const node = chartHostRef.current;
-    if (!node) return;
+    if (!chartHostNode) return;
 
     const measure = () => {
-      const nextWidth = Math.floor(node.getBoundingClientRect().width);
+      const nextWidth = Math.floor(chartHostNode.getBoundingClientRect().width);
       setChartWidth((curr) => (curr === nextWidth ? curr : nextWidth));
     };
 
@@ -71,9 +70,9 @@ export function CellTrendPanel({
     }
 
     const observer = new ResizeObserver(measure);
-    observer.observe(node);
+    observer.observe(chartHostNode);
     return () => observer.disconnect();
-  }, []);
+  }, [chartHostNode]);
 
   const headerBenchmark = trend?.benchmark ?? meta?.benchmark ?? "";
   const headerCategory = trend?.category ?? meta?.category ?? "";
@@ -320,7 +319,7 @@ export function CellTrendPanel({
 
         {/* 折线图区域 */}
         <div className="cell-trend-chart-surface rounded-md border border-slate-800/80 bg-slate-900/40 px-2.5 pt-2 pb-1.5 [&_:focus]:outline-none">
-          <div ref={chartHostRef} className="h-[205px] w-full min-w-0">
+          <div ref={setChartHostNode} className="h-[205px] w-full min-w-0">
             <LineChart
               width={effectiveWidth}
               height={205}

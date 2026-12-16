@@ -1,8 +1,9 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { flushQueuedStateUpdates, renderReady } from "@/tests/flush-microtasks";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { BenchmarkMatrix } from "@/components/benchmark-matrix";
+import { CellTrendPanel } from "@/components/benchmark-matrix/cell-trend-panel";
 import {
   buildCellTrendData,
   getCellTrendPopoverPosition,
@@ -881,6 +882,138 @@ describe("BenchmarkMatrix question mark trend chart interaction", () => {
     });
     expect(isCellTrendEligible(aaLazyCell as MatrixCell, "text:Artificial Analysis", "Time To First Token (v3)")).toBe(true);
     expect(isCellTrendEligible(aaLazyCell as MatrixCell, "text:Artificial Analysis", "AA Intelligence Index")).toBe(false);
+  });
+
+  test("CellTrendPanel measures container width when transitioning from loading (trend=null) to loaded trend", async () => {
+    let measuredWidth = 512;
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallbacks.push(cb);
+      }
+      observe = observeSpy;
+      unobserve = vi.fn();
+      disconnect = disconnectSpy;
+    }
+
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({
+      x: 0,
+      y: 0,
+      width: measuredWidth,
+      height: 205,
+      top: 0,
+      right: measuredWidth,
+      bottom: 205,
+      left: 0,
+      toJSON: () => ({})
+    }));
+
+    try {
+      const { container, rerender } = render(
+        <CellTrendPanel
+          trend={null}
+          loading
+          placement="below"
+          onClose={vi.fn()}
+          meta={{
+            benchmark: "Output Speed (v3)",
+            category: "Performance",
+            modelName: "GPT-OSS-120B",
+            higherIsBetter: true
+          }}
+        />
+      );
+
+      expect(screen.getByText("正在按需加载历史趋势…")).toBeInTheDocument();
+      expect(observeSpy).not.toHaveBeenCalled();
+
+      const loadedTrend = {
+        benchmark: "Output Speed (v3)",
+        category: "Performance",
+        modelName: "GPT-OSS-120B",
+        source: "text:Artificial Analysis",
+        sourceLabel: "Artificial Analysis",
+        higherIsBetter: true,
+        minScore: 100,
+        maxScore: 120,
+        scoreDelta: 20,
+        firstPoint: {
+          timestamp: Date.parse("2026-11-01T00:00:00.000Z"),
+          dateLabel: "2026-11-01",
+          timeLabel: "2026-11-01",
+          fullTime: "2026-11-01 00:00",
+          score: 100,
+          score2: null,
+          raw: "100",
+          note: null,
+          source: "text:Artificial Analysis"
+        },
+        latestPoint: {
+          timestamp: Date.parse("2026-11-11T00:00:00.000Z"),
+          dateLabel: "2026-11-11",
+          timeLabel: "2026-11-11",
+          fullTime: "2026-11-11 00:00",
+          score: 120,
+          score2: null,
+          raw: "120",
+          note: null,
+          source: "text:Artificial Analysis"
+        },
+        points: [
+          {
+            timestamp: Date.parse("2026-11-01T00:00:00.000Z"),
+            dateLabel: "2026-11-01",
+            timeLabel: "2026-11-01",
+            fullTime: "2026-11-01 00:00",
+            score: 100,
+            score2: null,
+            raw: "100",
+            note: null,
+            source: "text:Artificial Analysis"
+          },
+          {
+            timestamp: Date.parse("2026-11-11T00:00:00.000Z"),
+            dateLabel: "2026-11-11",
+            timeLabel: "2026-11-11",
+            fullTime: "2026-11-11 00:00",
+            score: 120,
+            score2: null,
+            raw: "120",
+            note: null,
+            source: "text:Artificial Analysis"
+          }
+        ]
+      };
+
+      rerender(
+        <CellTrendPanel
+          trend={loadedTrend}
+          placement="below"
+          onClose={vi.fn()}
+        />
+      );
+
+      await waitFor(() => {
+        expect(observeSpy).toHaveBeenCalled();
+        expect(container.querySelector(".recharts-wrapper")).toHaveStyle({ width: "512px" });
+      });
+
+      // 容器宽度变化时 ResizeObserver 会重算宽度，不会锁死在 440px
+      measuredWidth = 320;
+      act(() => {
+        resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+      await waitFor(() => {
+        expect(container.querySelector(".recharts-wrapper")).toHaveStyle({ width: "320px" });
+      });
+    } finally {
+      rectSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
