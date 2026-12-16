@@ -20,6 +20,7 @@ export type CellTrendPanelProps = {
   onClose: () => void;
   loading?: boolean;
   error?: string | null;
+  totalHistoryCount?: number;
   onRetry?: () => void;
   meta?: {
     benchmark: string;
@@ -35,6 +36,7 @@ export function CellTrendPanel({
   onClose,
   loading = false,
   error = null,
+  totalHistoryCount,
   onRetry,
   meta
 }: CellTrendPanelProps) {
@@ -288,8 +290,17 @@ export function CellTrendPanel({
           <div className="flex flex-col justify-between rounded-md border border-slate-800 bg-slate-900/60 p-2">
             <div>
               <div className="text-[10px] text-slate-400">总变化量 (Δ)</div>
-              <div className="truncate text-[10px] text-slate-500">
-                共 {trend.points.length} 条记录
+              <div
+                className="truncate text-[10px] text-slate-500"
+                title={
+                  typeof totalHistoryCount === "number" && totalHistoryCount > trend.points.length
+                    ? `库内共 ${totalHistoryCount} 条历史记录，图表展示最近 ${trend.points.length} 条`
+                    : undefined
+                }
+              >
+                {typeof totalHistoryCount === "number" && totalHistoryCount > trend.points.length
+                  ? `近 ${trend.points.length} / 共 ${totalHistoryCount} 条`
+                  : `共 ${trend.points.length} 条记录`}
               </div>
             </div>
             <div className={`mt-1 flex items-center gap-1 text-sm font-bold ${deltaColorClass}`}>

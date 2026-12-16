@@ -3,6 +3,7 @@ import { flushQueuedStateUpdates, renderReady } from "@/tests/flush-microtasks";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { BenchmarkMatrix } from "@/components/benchmark-matrix";
+import { buildMatrixRows } from "@/components/benchmark-matrix/selectors";
 import { CellTrendPanel } from "@/components/benchmark-matrix/cell-trend-panel";
 import {
   buildCellTrendData,
@@ -992,6 +993,7 @@ describe("BenchmarkMatrix question mark trend chart interaction", () => {
       rerender(
         <CellTrendPanel
           trend={loadedTrend}
+          totalHistoryCount={620}
           placement="below"
           onClose={vi.fn()}
         />
@@ -1001,6 +1003,7 @@ describe("BenchmarkMatrix question mark trend chart interaction", () => {
         expect(observeSpy).toHaveBeenCalled();
         expect(container.querySelector(".recharts-wrapper")).toHaveStyle({ width: "512px" });
       });
+      expect(screen.getByText("近 2 / 共 620 条")).toBeInTheDocument();
 
       // 容器宽度变化时 ResizeObserver 会重算宽度，不会锁死在 440px
       measuredWidth = 320;
@@ -1014,6 +1017,137 @@ describe("BenchmarkMatrix question mark trend chart interaction", () => {
       rectSpy.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+
+  test("lazy trend shows loading on the very first frame and invalidates client cache when rows refresh", async () => {
+    let resolveFetch: ((res: Response) => void) | null = null;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+
+    try {
+      const initialRows = [
+        {
+          recordId: 902,
+          providerName: "OpenAI",
+          modelName: "GPT-OSS-120B",
+          benchmarkName: "Coding Speed",
+          benchmarkType: "Coding",
+          higherIsBetter: true,
+          benchmarkCanonicalKey: "coding-speed:coding",
+          benchTime: "2026-11-11T00:00:00.000Z",
+          valueRaw: "100",
+          valueNum: 100,
+          valueNote: null,
+          source: "text:Artificial Analysis",
+          historyCount: 15
+        }
+      ];
+
+      const { container, rerender } = await renderReady(
+        <BenchmarkMatrix rows={initialRows} allRows={initialRows} />
+      );
+
+      const trigger = container.querySelector('[data-cell-trend-trigger="1"]');
+      expect(trigger).not.toBeNull();
+
+      // 刚点击触发器且 fetch 尚未结束时，首帧必须立即显示加载中，不闪烁“暂无可绘制的历史趋势”
+      fireEvent.click(trigger!);
+      expect(screen.getByText("正在按需加载历史趋势…")).toBeInTheDocument();
+      expect(screen.queryByText("暂无可绘制的历史趋势")).not.toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+
+      await act(async () => {
+        resolveFetch?.({
+          ok: true,
+          json: async () => ({
+            entries: [
+              {
+                recordId: 901,
+                valueRaw: "90",
+                valueNum: 90,
+                valueNum2: null,
+                valueNote: null,
+                source: "text:Artificial Analysis",
+                benchTime: "2026-11-01T00:00:00.000Z"
+              },
+              {
+                recordId: 902,
+                valueRaw: "100",
+                valueNum: 100,
+                valueNum2: null,
+                valueNote: null,
+                source: "text:Artificial Analysis",
+                benchTime: "2026-11-11T00:00:00.000Z"
+              }
+            ]
+          })
+        } as Response);
+      });
+
+      await waitFor(() => {
+        expect(container.querySelector('[data-cell-trend-panel="Coding Speed"]')).toHaveTextContent("90");
+      });
+
+      // 当 rows 引用刷新（例如重新拉取了快照）时，即使 recordId 不变也必须失效缓存并重新拉取
+      const refreshedRows = [{ ...initialRows[0]!, historyCount: 16 }];
+      rerender(<BenchmarkMatrix rows={refreshedRows} allRows={refreshedRows} />);
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("buildMatrixRows scopes hasRemoteHistory strictly to activeSource and single-source ALL cells", () => {
+    const mixedIdenticalRows = [
+      {
+        recordId: 101,
+        providerName: "OpenAI",
+        modelName: "Model A",
+        benchmarkName: "SharedBench",
+        benchmarkType: "Coding",
+        benchmarkCanonicalKey: "sharedbench:coding",
+        benchTime: "2026-11-11T00:00:00.000Z",
+        valueRaw: "85",
+        valueNum: 85,
+        valueNote: null,
+        source: "text:Artificial Analysis",
+        historyCount: 15
+      },
+      {
+        recordId: 102,
+        providerName: "OpenAI",
+        modelName: "Model A",
+        benchmarkName: "SharedBench",
+        benchmarkType: "Coding",
+        benchmarkCanonicalKey: "sharedbench:coding",
+        benchTime: "2026-11-01T00:00:00.000Z",
+        valueRaw: "85",
+        valueNum: 85,
+        valueNote: null,
+        source: "text:LMSYS"
+      }
+    ];
+
+    const allTabRow = buildMatrixRows(mixedIdenticalRows, mixedIdenticalRows, false, false, "__ALL__")[0]!;
+    expect(allTabRow.cells.get("Model A")?.shouldShowQuestionMark).toBe(false);
+
+    const lmsysTabRow = buildMatrixRows(mixedIdenticalRows, mixedIdenticalRows, false, false, "text:LMSYS")[0]!;
+    expect(lmsysTabRow.cells.get("Model A")?.shouldShowQuestionMark).toBe(false);
+    expect(lmsysTabRow.cells.get("Model A")?.hasMultipleActiveSourceValues).toBe(false);
+
+    const aaTabRow = buildMatrixRows(mixedIdenticalRows, mixedIdenticalRows, false, false, "text:Artificial Analysis")[0]!;
+    expect(aaTabRow.cells.get("Model A")?.shouldShowQuestionMark).toBe(true);
+    expect(aaTabRow.cells.get("Model A")?.hasMultipleActiveSourceValues).toBe(true);
   });
 });
 

@@ -99,6 +99,45 @@ export type LazyTrendSourceTarget = {
 };
 
 /**
+ * 从已归一化条目数组中判断是否存在符合「按需懒加载单槽位历史」的目标来源。
+ * - 非 AA 复合大指数；
+ * - 目标条目带合法 `recordId` 且 `historyCount > 1`；
+ * - 若指定了非 ALL 的 activeSource，仅检查属于该 source 的条目；ALL 视图下要求整格仅单一来源。
+ */
+export function getLazyTrendSourceTargetFromEntries(
+  entries: readonly MatrixCellEntry[],
+  activeSource?: string,
+  benchmarkName?: string
+): LazyTrendSourceTarget | null {
+  if (benchmarkName && isAaMajorIndexBenchmark(benchmarkName)) {
+    return null;
+  }
+  if (entries.length === 0) return null;
+
+  if (activeSource && activeSource !== SOURCE_ALL) {
+    const matching = entries.filter((entry) => getSourceKey(entry.source) === activeSource);
+    const target = matching.find((entry) => (entry.historyCount ?? 0) > 1 && typeof entry.recordId === "number");
+    if (!target || typeof target.recordId !== "number") return null;
+    return {
+      recordId: target.recordId,
+      count: target.historyCount!,
+      source: activeSource
+    };
+  }
+
+  const distinctSources = Array.from(new Set(entries.map((entry) => getSourceKey(entry.source))));
+  if (distinctSources.length !== 1) return null;
+
+  const target = entries.find((entry) => (entry.historyCount ?? 0) > 1 && typeof entry.recordId === "number");
+  if (!target || typeof target.recordId !== "number") return null;
+  return {
+    recordId: target.recordId,
+    count: target.historyCount!,
+    source: distinctSources[0]!
+  };
+}
+
+/**
  * 判断该单元格是否符合「点击时按需懒加载单槽位历史」的条件：
  * - 非 AA 复合大指数；
  * - 本地快照只有最新 1 条记录（未携带完整历史），但 `historyCount > 1` 且带合法 `recordId`；
@@ -117,30 +156,7 @@ export function getLazyTrendSourceTarget(
     return null;
   }
 
-  const allEntries = cell.allEntries || [];
-  if (allEntries.length === 0) return null;
-
-  if (activeSource && activeSource !== SOURCE_ALL) {
-    const matching = allEntries.filter((entry) => getSourceKey(entry.source) === activeSource);
-    const target = matching.find((entry) => (entry.historyCount ?? 0) > 1 && typeof entry.recordId === "number");
-    if (!target || typeof target.recordId !== "number") return null;
-    return {
-      recordId: target.recordId,
-      count: target.historyCount!,
-      source: activeSource
-    };
-  }
-
-  const distinctSources = Array.from(new Set(allEntries.map((entry) => getSourceKey(entry.source))));
-  if (distinctSources.length !== 1) return null;
-
-  const target = allEntries.find((entry) => (entry.historyCount ?? 0) > 1 && typeof entry.recordId === "number");
-  if (!target || typeof target.recordId !== "number") return null;
-  return {
-    recordId: target.recordId,
-    count: target.historyCount!,
-    source: distinctSources[0]!
-  };
+  return getLazyTrendSourceTargetFromEntries(cell.allEntries || [], activeSource, benchmarkName);
 }
 
 /**

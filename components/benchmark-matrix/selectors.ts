@@ -78,6 +78,7 @@ import {
   type GroupBatchesOptions,
   type LatestAaRevisionResolution
 } from "@/lib/aa-index-revisions";
+import { getLazyTrendSourceTargetFromEntries } from "./cell-trend";
 
 export type SourceOption = { key: string; label: string };
 
@@ -1225,7 +1226,8 @@ export function buildMatrixRows(
         ...(typeof row.historyCount === "number" && row.historyCount > 1 ? { historyCount: row.historyCount } : {})
       };
       const noteText = (row.valueNote ?? "").trim();
-      const hasRemoteHistory = (initialEntry.historyCount ?? 0) > 1;
+      const hasRemoteHistory =
+        getLazyTrendSourceTargetFromEntries([initialEntry], activeSource, matrixRow.benchmark) !== null;
 
       matrixRow.cells.set(row.modelName, {
         valueRaw: row.valueRaw,
@@ -1240,7 +1242,7 @@ export function buildMatrixRows(
         noteText,
         displayValue: getMatrixCellDisplayValue(row.valueNum, row.valueNum2 ?? null, row.valueRaw, row.valueNote ?? null),
         hasMeaningfulMultipleValues: false,
-        hasMultipleActiveSourceValues: false,
+        hasMultipleActiveSourceValues: activeSource !== SOURCE_ALL && hasRemoteHistory,
         shouldShowQuestionMark: hasRemoteHistory || (noteText.length > 0 && noteText.toLowerCase() !== "x")
       });
     } else {
@@ -1295,14 +1297,15 @@ export function buildMatrixRows(
         const uniqueEntries = Array.from(uniqueEntriesMap.values());
         const valueIdentitySet = new Set(uniqueEntries.map((entry) => getMatrixCellValueIdentity(entry)));
         const hasMeaningfulMultipleValues = uniqueEntries.length > 1 && valueIdentitySet.size > 1;
-        const hasRemoteHistory = uniqueEntries.some((entry) => (entry.historyCount ?? 0) > 1);
-        // uniqueEntries 已按「source + 值」去重，当前 source 仍剩多条（或库里存在多条按需历史）即代表该 source 内部存在多条记录
+        const activeSourceHasRemoteHistory =
+          getLazyTrendSourceTargetFromEntries(uniqueEntries, activeSource, matrixRow.benchmark) !== null;
+        // uniqueEntries 已按「source + 值」去重，当前 source 仍剩多条（或库里存在同源多条按需历史）即代表该 source 内部存在多条记录
         const activeSourceEntries = activeSource !== SOURCE_ALL
           ? uniqueEntries.filter((entry) => getSourceKey(entry.source) === activeSource)
           : [];
         const hasMultipleActiveSourceValues = activeSource !== SOURCE_ALL && (
           activeSourceEntries.length > 1
-          || activeSourceEntries.some((entry) => (entry.historyCount ?? 0) > 1)
+          || activeSourceHasRemoteHistory
         );
 
         if (aaLatestEntriesByModel) {
@@ -1403,7 +1406,7 @@ export function buildMatrixRows(
           displayValue: getMatrixCellDisplayValue(effectiveValueNum, effectiveValueNum2, effectiveValueRaw, effectiveValueNote),
           hasMeaningfulMultipleValues,
           hasMultipleActiveSourceValues,
-          shouldShowQuestionMark: hasMeaningfulMultipleValues || hasRemoteHistory || (noteText.length > 0 && noteText.toLowerCase() !== "x")
+          shouldShowQuestionMark: hasMeaningfulMultipleValues || activeSourceHasRemoteHistory || (noteText.length > 0 && noteText.toLowerCase() !== "x")
         });
       });
 

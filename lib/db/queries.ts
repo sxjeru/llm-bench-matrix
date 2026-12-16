@@ -64,9 +64,13 @@ const CACHE_VERSION_PROBE_TTL_MS = 5_000;
 const CACHE_STALE_IF_ERROR_MS = 30 * 60_000;
 const DEFAULT_MAX_DASHBOARD_ROWS = 100_000;
 
+const CELL_HISTORY_CACHE_MAX_ENTRIES = 1_000;
+
 const dashboardRowsStore = createVersionedCacheStore<DashboardRow[]>();
 const publicSnapshotRowsStore = createVersionedCacheStore<DashboardRow[]>();
-const cellHistoryStore = createVersionedCacheStore<CellHistoryEntry[] | null>();
+const cellHistoryStore = createVersionedCacheStore<CellHistoryEntry[] | null>({
+  maxEntries: CELL_HISTORY_CACHE_MAX_ENTRIES
+});
 const dashboardStatsStore = createVersionedCacheStore<DashboardStats>();
 const sourceOptionsStore = createVersionedCacheStore<string[]>();
 const modelParamsStore = createVersionedCacheStore<ModelParamsInfo[]>();

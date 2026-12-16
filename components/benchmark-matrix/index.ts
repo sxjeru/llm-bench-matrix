@@ -137,6 +137,7 @@ export {
 export {
   isCellTrendEligible,
   getLazyTrendSourceTarget,
+  getLazyTrendSourceTargetFromEntries,
   buildCellTrendData,
   buildCellTrendDataFromEntries,
   getCellTrendPopoverPosition,
