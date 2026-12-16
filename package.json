@@ -27,7 +27,7 @@
     "csv-parse": "^7.0.3",
     "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
-    "html2canvas-pro": "^2.6.5",
+    "html2canvas-pro": "^2.6.6",
     "lucide-react": "^1.82.0",
     "next": "16.5.0",
     "pg": "^8.23.1",
