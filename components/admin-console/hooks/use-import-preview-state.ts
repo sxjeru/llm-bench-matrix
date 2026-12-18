@@ -20,6 +20,7 @@ import type {
 import {
   buildBenchmarkCompareKey,
   getBenchmarkExactLookupKey,
+  getMergedBenchmarkRecordsForSourceName,
   getMergedBenchmarkTargetIdsBySourceName,
   getTextImportBenchmarkKey,
   isLowerBetterPreviewBenchmark,
@@ -615,9 +616,12 @@ export function useImportPreviewState({
       const effectiveBenchmarkName = matrixBenchmarkNameDrafts[row.key]?.trim() || row.benchmarkName;
       const effectiveBenchmarkType = matrixBenchmarkTypeDrafts[row.key]?.trim() || row.benchmarkType;
       const searchCandidateIds = getBenchmarkSearchCandidateIds(effectiveBenchmarkName, effectiveBenchmarkType, benchmarks);
-      if (searchCandidateIds.length === 0) return;
+      const mergedTargetIds = getMergedBenchmarkRecordsForSourceName(effectiveBenchmarkName, mergedRecords)
+        .map((record) => record.targetId);
+      const combinedCandidateIds = Array.from(new Set([...searchCandidateIds, ...mergedTargetIds]));
+      if (combinedCandidateIds.length === 0) return;
 
-      candidateMap.set(row.key, Array.from(new Set([...(candidateMap.get(row.key) ?? []), ...searchCandidateIds])));
+      candidateMap.set(row.key, Array.from(new Set([...(candidateMap.get(row.key) ?? []), ...combinedCandidateIds])));
     });
 
     const items = Array.from(candidateMap.entries())
@@ -661,7 +665,8 @@ export function useImportPreviewState({
     matrixModelNameDrafts,
     matrixBenchmarkNameDrafts,
     matrixBenchmarkTypeDrafts,
-    textImportDraftRows
+    textImportDraftRows,
+    mergedRecords
   ]);
 
   const benchmarkPreviewValueOverlapTriggerKey = useMemo(() => {

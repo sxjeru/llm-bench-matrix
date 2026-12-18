@@ -2344,6 +2344,225 @@ describe("AdminConsole text import", () => {
     });
   });
 
+  test("矩阵预览匹配到库内 benchmark 时，重复条目 >0 显示绿点，重复条目为 0 显示黄点", async () => {
+    const user = userEvent.setup();
+
+    const previewResponse: PreviewResponse = {
+      format: "paper-table",
+      total: 2,
+      skipped: 0,
+      warningCount: 0,
+      previewRows: [
+        {
+          rowNumber: 1,
+          providerName: "OpenAI",
+          modelName: "Model A",
+          benchmarkName: "Bench-1",
+          benchmarkType: "Type-A",
+          rawValue: "70.1",
+          valueNum: 70.1,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        },
+        {
+          rowNumber: 2,
+          providerName: "OpenAI",
+          modelName: "Model A",
+          benchmarkName: "Bench-2",
+          benchmarkType: "Type-B",
+          rawValue: "80.5",
+          valueNum: 80.5,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        }
+      ]
+    };
+
+    const queuedPayloads: unknown[] = [previewResponse];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+
+      if (url === "/api/admin/benchmarks/preview-value-overlap") {
+        return createJsonResponse({
+          stats: [
+            {
+              previewBenchmarkKey: "Bench-1@@Type-A",
+              candidateBenchmarkId: 11,
+              previewTotal: 1,
+              modelOverlapCount: 1,
+              exactDuplicateCount: 1,
+              conflictCount: 0,
+              duplicateRate: 1
+            },
+            {
+              previewBenchmarkKey: "Bench-2@@Type-B",
+              candidateBenchmarkId: 12,
+              previewTotal: 1,
+              modelOverlapCount: 1,
+              exactDuplicateCount: 0,
+              conflictCount: 1,
+              duplicateRate: 0
+            }
+          ]
+        });
+      }
+
+      if (url === "/api/admin/import-csv/check-duplicates") {
+        return createJsonResponse({ checked: false, rows: [], duplicateCount: 0, warnings: [] });
+      }
+
+      return createJsonResponse(queuedPayloads.shift() ?? {});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await renderReady(<AdminConsole {...buildProps()} />);
+
+    await fillCsvText(user, "dummy");
+    await triggerPreview(user);
+
+    const matrixTable = await findMatrixPreviewTable();
+    const bench1Field = within(matrixTable)
+      .getByDisplayValue("Bench-1")
+      .closest("[data-matrix-benchmark-candidate-container='true']") as HTMLElement;
+    const bench2Field = within(matrixTable)
+      .getByDisplayValue("Bench-2")
+      .closest("[data-matrix-benchmark-candidate-container='true']") as HTMLElement;
+
+    await waitFor(() => {
+      const bench2Dot = within(bench2Field).getByTitle("已匹配库内同名 benchmark（重复条目为 0）");
+      expect(bench2Dot).toHaveClass("bg-warning/80");
+      expect(bench2Dot).not.toHaveClass("bg-success/80");
+    });
+
+    const bench1Dot = within(bench1Field).getByTitle("已匹配库内同名 benchmark");
+    expect(bench1Dot).toHaveClass("bg-success/80");
+    expect(bench1Dot).not.toHaveClass("bg-warning/80");
+  });
+
+  test("矩阵预览匹配到同名的不同 benchmarkType 时，按对应 benchmark 的重复条目数显示绿点或黄点", async () => {
+    const user = userEvent.setup();
+
+    const previewResponse: PreviewResponse = {
+      format: "paper-table",
+      total: 2,
+      skipped: 0,
+      warningCount: 0,
+      previewRows: [
+        {
+          rowNumber: 1,
+          providerName: "OpenAI",
+          modelName: "Model A",
+          benchmarkName: "Bench-1",
+          benchmarkType: "Type-A",
+          rawValue: "70.1",
+          valueNum: 70.1,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        },
+        {
+          rowNumber: 2,
+          providerName: "OpenAI",
+          modelName: "Model A",
+          benchmarkName: "Bench-1",
+          benchmarkType: "Type-B",
+          rawValue: "80.5",
+          valueNum: 80.5,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        }
+      ]
+    };
+
+    const queuedPayloads: unknown[] = [previewResponse];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+
+      if (url === "/api/admin/benchmarks/preview-value-overlap") {
+        return createJsonResponse({
+          stats: [
+            {
+              previewBenchmarkKey: "Bench-1@@Type-A",
+              candidateBenchmarkId: 11,
+              previewTotal: 1,
+              modelOverlapCount: 1,
+              exactDuplicateCount: 1,
+              conflictCount: 0,
+              duplicateRate: 1
+            },
+            {
+              previewBenchmarkKey: "Bench-1@@Type-A",
+              candidateBenchmarkId: 13,
+              previewTotal: 1,
+              modelOverlapCount: 0,
+              exactDuplicateCount: 0,
+              conflictCount: 0,
+              duplicateRate: 0
+            },
+            {
+              previewBenchmarkKey: "Bench-1@@Type-B",
+              candidateBenchmarkId: 11,
+              previewTotal: 1,
+              modelOverlapCount: 1,
+              exactDuplicateCount: 1,
+              conflictCount: 0,
+              duplicateRate: 1
+            }
+          ]
+        });
+      }
+
+      if (url === "/api/admin/import-csv/check-duplicates") {
+        return createJsonResponse({ checked: false, rows: [], duplicateCount: 0, warnings: [] });
+      }
+
+      return createJsonResponse(queuedPayloads.shift() ?? {});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const baseProps = buildProps();
+    await renderReady(
+      <AdminConsole
+        {...baseProps}
+        benchmarks={[
+          ...baseProps.benchmarks,
+          { id: 13, benchmarkName: "Bench-1", benchmarkType: "Type-B", modalities: ["Text"] }
+        ]}
+      />
+    );
+
+    await fillCsvText(user, "dummy");
+    await triggerPreview(user);
+
+    const matrixTable = await findMatrixPreviewTable();
+    const benchInputs = within(matrixTable).getAllByDisplayValue("Bench-1");
+    const typeAField = benchInputs[0].closest("[data-matrix-benchmark-candidate-container='true']") as HTMLElement;
+    const typeBField = benchInputs[1].closest("[data-matrix-benchmark-candidate-container='true']") as HTMLElement;
+
+    await waitFor(() => {
+      const typeBDot = within(typeBField).getByTitle("已匹配库内同名 benchmark（重复条目为 0）");
+      expect(typeBDot).toHaveClass("bg-warning/80");
+    });
+
+    const typeADot = within(typeAField).getByTitle("已匹配库内同名 benchmark");
+    expect(typeADot).toHaveClass("bg-success/80");
+  });
+
   test("重复率计算失败后，输入框失焦再点击会重新查询并更新重复率", async () => {
     const user = userEvent.setup();
 

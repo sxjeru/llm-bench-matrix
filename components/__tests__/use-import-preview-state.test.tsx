@@ -406,6 +406,54 @@ describe("useImportPreviewState Hook - benchmarkPreviewValueOverlapPayload", () 
     expect(result.current.benchmarkPreviewValueOverlapTriggerKey).not.toBe(initialTriggerKey);
   });
 
+  test("Benchmark 名编辑草稿命中已合并记录时，重复率检查包含合并目标 benchmarkId", () => {
+    const draftRow: TextImportPreviewRow = {
+      rowNumber: 1,
+      providerName: "OpenAI",
+      modelName: "GPT-4",
+      benchmarkName: "New Bench",
+      benchmarkType: "Multiple Choice",
+      rawValue: "0.85",
+      valueNum: 0.85,
+      valueNum2: null,
+      valueNote: null,
+      source: null,
+      valid: true
+    };
+
+    const targetBenchmark: BenchmarkOption = {
+      id: 303,
+      benchmarkName: "Canonical Bench",
+      benchmarkType: "Multiple Choice",
+      modalities: ["Text"]
+    };
+
+    const { result, rerender } = renderHook(
+      ({ benchmarkNameDrafts }) => useImportPreviewState(createMockOptions({
+        benchmarks: [targetBenchmark],
+        textImportDraftRows: [draftRow],
+        matrixBenchmarkNameDrafts: benchmarkNameDrafts,
+        mergedRecords: [
+          {
+            entityType: "benchmark",
+            sourceId: 99,
+            sourceName: "Legacy Bench",
+            targetId: 303,
+            targetName: "Canonical Bench (Multiple Choice)"
+          }
+        ]
+      })),
+      { initialProps: { benchmarkNameDrafts: {} as Record<string, string> } }
+    );
+
+    expect(result.current.benchmarkPreviewValueOverlapPayload.items).toHaveLength(0);
+
+    rerender({ benchmarkNameDrafts: { "New Bench@@Multiple Choice": "Legacy Bench" } });
+
+    expect(result.current.benchmarkPreviewValueOverlapPayload.items).toHaveLength(1);
+    expect(result.current.benchmarkPreviewValueOverlapPayload.items[0].candidateBenchmarkIds).toContain(303);
+  });
+
   test("Benchmark 类别编辑草稿会立即更新重算触发 key", () => {
     const draftRow: TextImportPreviewRow = {
       rowNumber: 1,

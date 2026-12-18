@@ -190,3 +190,35 @@ export function formatMergedBenchmarkCandidateLabel(sourceName: string, targetLa
   return `${sourceName} -> ${targetLabel}`;
 }
 
+export function getMatchedBenchmarkIdsForPreviewInput(
+  inputValue: string,
+  benchmarkType: string,
+  benchmarks: Array<{ id: number; benchmarkName: string; benchmarkType: string }>,
+  mergedRecords: MergedRecord[]
+): number[] {
+  const normalizedInput = inputValue.trim().toLowerCase();
+  if (!normalizedInput) return [];
+
+  const directNameMatches = benchmarks.filter(
+    (item) => item.benchmarkName.trim().toLowerCase() === normalizedInput
+  );
+  if (directNameMatches.length > 0) {
+    const normalizedType = benchmarkType.trim().toLowerCase();
+    const exactTypeMatches = normalizedType
+      ? directNameMatches.filter(
+          (item) => item.benchmarkType.trim().toLowerCase() === normalizedType
+        )
+      : [];
+    const effectiveMatches = exactTypeMatches.length > 0 ? exactTypeMatches : directNameMatches;
+    return effectiveMatches.map((item) => item.id);
+  }
+
+  return Array.from(
+    new Set(
+      getMergedBenchmarkRecordsForSourceName(inputValue, mergedRecords).map(
+        (record) => record.targetId
+      )
+    )
+  );
+}
+

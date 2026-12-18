@@ -20,6 +20,7 @@ import type {
 } from "../types";
 import {
   formatMergedBenchmarkCandidateLabel,
+  getMatchedBenchmarkIdsForPreviewInput,
   getMergedBenchmarkRecordsForSourceName,
   getOmniDocBenchNormalizeHint,
   getBenchmarkSearchCandidateIds
@@ -225,7 +226,7 @@ type MatrixBenchmarkCandidateFieldProps = {
   matrixRowKey: string;
   benchmarkName: string;
   inputValue: string;
-  hasExactMatch: boolean;
+  matchedBenchmarkIds: number[];
   exactMatchTitle?: string;
   candidateOptions: BenchmarkCandidateOption[];
   isOpen: boolean;
@@ -242,6 +243,10 @@ type MatrixBenchmarkCandidateFieldProps = {
   };
   benchmarkPreviewValueOverlapPayload: {
     key: string;
+    items?: Array<{
+      previewBenchmarkKey: string;
+      candidateBenchmarkIds: number[];
+    }>;
   };
   onRetryBenchmarkPreviewValueOverlap: () => void;
   getBenchmarkPreviewValueOverlapBadgeClass: (stats: BenchmarkPreviewValueOverlapStats) => string;
@@ -252,7 +257,7 @@ function MatrixBenchmarkCandidateField({
   matrixRowKey,
   benchmarkName,
   inputValue,
-  hasExactMatch,
+  matchedBenchmarkIds,
   exactMatchTitle = "已匹配库内同名 benchmark",
   candidateOptions,
   isOpen,
@@ -538,6 +543,33 @@ function MatrixBenchmarkCandidateField({
       )
       : null;
 
+  const hasExactMatch = matchedBenchmarkIds.length > 0;
+  const hasResolvedOverlapStats =
+    benchmarkPreviewValueOverlapState.key === benchmarkPreviewValueOverlapPayload.key
+    && benchmarkPreviewValueOverlapState.status === "success";
+  const hasPayloadForRow = benchmarkPreviewValueOverlapPayload.items
+    ? benchmarkPreviewValueOverlapPayload.items.some((item) => item.previewBenchmarkKey === matrixRowKey)
+    : true;
+  const isZeroDuplicateMatch = useMemo(() => {
+    if (matchedBenchmarkIds.length === 0 || !hasResolvedOverlapStats || !hasPayloadForRow) {
+      return false;
+    }
+
+    return matchedBenchmarkIds.every((targetId) => {
+      const stats = benchmarkPreviewValueOverlapStatsMap.get(
+        getBenchmarkPreviewValueOverlapStatsKey(matrixRowKey, targetId)
+      );
+      return (stats?.exactDuplicateCount ?? 0) === 0;
+    });
+  }, [
+    benchmarkPreviewValueOverlapStatsMap,
+    getBenchmarkPreviewValueOverlapStatsKey,
+    hasPayloadForRow,
+    hasResolvedOverlapStats,
+    matchedBenchmarkIds,
+    matrixRowKey
+  ]);
+
   return (
     <div ref={anchorRef} className="relative" data-matrix-benchmark-candidate-container="true">
       <input
@@ -591,7 +623,12 @@ function MatrixBenchmarkCandidateField({
           );
         }}
       />
-      {hasExactMatch ? <ExactMatchDot title={exactMatchTitle} /> : null}
+      {hasExactMatch ? (
+        <ExactMatchDot
+          variant={isZeroDuplicateMatch ? "warning" : "success"}
+          title={isZeroDuplicateMatch ? `${exactMatchTitle}（重复条目为 0）` : exactMatchTitle}
+        />
+      ) : null}
       {dropdown}
       {hoverPopover}
     </div>
@@ -727,10 +764,18 @@ function MatrixModelCandidateField({
   );
 }
 
-function ExactMatchDot({ title }: { title: string }) {
+function ExactMatchDot({
+  title,
+  variant = "success"
+}: {
+  title: string;
+  variant?: "success" | "warning";
+}) {
+  const colorClass = variant === "warning" ? "bg-warning/80" : "bg-success/80";
+
   return (
     <span
-      className="pointer-events-none absolute right-2 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-success/80"
+      className={`pointer-events-none absolute right-2 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full ${colorClass}`}
       title={title}
     />
   );
@@ -839,6 +884,10 @@ type ImportTabProps = {
   };
   benchmarkPreviewValueOverlapPayload: {
     key: string;
+    items?: Array<{
+      previewBenchmarkKey: string;
+      candidateBenchmarkIds: number[];
+    }>;
   };
   onRetryBenchmarkPreviewValueOverlap: () => void;
   getBenchmarkPreviewValueOverlapBadgeClass: (stats: BenchmarkPreviewValueOverlapStats) => string;
@@ -1005,15 +1054,6 @@ export function ImportTab({
       modelEntityOptions.some((item) => item.label.trim().toLowerCase() === normalizedInput)
       || getMergedModelRecordsForSourceName(inputValue, mergedRecords).length > 0
     );
-  }
-
-  function hasExactBenchmarkMatch(inputValue: string) {
-    const normalizedInput = inputValue.trim().toLowerCase();
-    if (!normalizedInput) return false;
-
-    return benchmarks.some((item) => (
-      item.benchmarkName.trim().toLowerCase() === normalizedInput
-    )) || getMergedBenchmarkRecordsForSourceName(inputValue, mergedRecords).length > 0;
   }
 
   const sharedMatrixModalities = useMemo(() => {
@@ -1620,7 +1660,12 @@ export function ImportTab({
                                 benchmarkInputValue,
                                 mergedRecords
                               );
-                              const hasBenchmarkMatch = hasExactBenchmarkMatch(benchmarkInputValue);
+                              const matchedBenchmarkIds = getMatchedBenchmarkIdsForPreviewInput(
+                                benchmarkInputValue,
+                                benchmarkTypeValue,
+                                benchmarks,
+                                mergedRecords
+                              );
                               const mergedExactMatchTitle = mergedBenchmarkRecords.length > 0
                                 ? `已匹配合并记录：${formatMergedBenchmarkCandidateLabel(
                                   mergedBenchmarkRecords[0].sourceName,
@@ -1658,7 +1703,7 @@ export function ImportTab({
                                     matrixRowKey={matrixRow.key}
                                     benchmarkName={matrixRow.benchmarkName}
                                     inputValue={benchmarkInputValue}
-                                    hasExactMatch={hasBenchmarkMatch}
+                                    matchedBenchmarkIds={matchedBenchmarkIds}
                                     exactMatchTitle={mergedExactMatchTitle}
                                     candidateOptions={benchmarkCandidateOptions}
                                     isOpen={benchmarkCandidateOptions.length > 0 && openMatrixBenchmarkCandidateFor === matrixRow.key}
