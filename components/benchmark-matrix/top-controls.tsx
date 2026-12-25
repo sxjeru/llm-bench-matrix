@@ -14,6 +14,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useSyncExternalStore,
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
   type RefObject,
@@ -160,6 +161,19 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest("[contenteditable='true']"));
 }
 
+const subscribeNoop = () => () => {};
+
+function getIsMacPlatformSnapshot() {
+  if (typeof navigator === "undefined") return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = nav.userAgentData?.platform || navigator.platform || navigator.userAgent || "";
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
+function getIsMacPlatformServerSnapshot() {
+  return false;
+}
+
 export function BenchmarkMatrixTopControls({
   sourceTabsMenuRef,
   sourceTabsViewportRef,
@@ -229,6 +243,21 @@ export function BenchmarkMatrixTopControls({
   const sourcePickerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const showSourcePickerTrigger = sourceOptions.length > 1;
   const sourcePickerId = "benchmark-matrix-source-picker";
+  const isMacPlatform = useSyncExternalStore(
+    subscribeNoop,
+    getIsMacPlatformSnapshot,
+    getIsMacPlatformServerSnapshot
+  );
+
+  // 排除 All 聚合页签，避免将聚合视图计入真实来源总数
+  const selectableSourceCount = useMemo(
+    () => sourceOptions.filter((option) => option.key !== SOURCE_ALL).length,
+    [sourceOptions]
+  );
+  const sourcePickerAriaLabel = `搜索或浏览全部 ${selectableSourceCount} 个来源`;
+  const sourcePickerTitle = urlSyncEnabled
+    ? `${sourcePickerAriaLabel}（快捷键 ${isMacPlatform ? "⌘K" : "Ctrl+K"} 或 /）`
+    : sourcePickerAriaLabel;
 
   const sourceOptionByKey = useMemo(() => {
     const map = new Map<string, SourceOption>();
@@ -353,35 +382,43 @@ export function BenchmarkMatrixTopControls({
             </div>
 
             {showSourcePickerTrigger ? (
-              <div className="flex shrink-0 items-center border-l border-white/10 pl-1 pr-0.5">
+              <div className="flex shrink-0 items-center pl-1">
+                <span className="mr-0.5 h-4 w-px bg-white/12" aria-hidden="true" />
                 <button
                   ref={sourcePickerTriggerRef}
                   type="button"
-                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+                  className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[13px] pl-2.5 pr-3.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
                     isSourceOverflowMenuOpen
-                      ? "bg-primary/35 text-primary-content"
-                      : overflowSourceOptions.length > 0
-                        ? "bg-white/[0.08] text-base-content/90 hover:bg-white/15"
-                        : "text-base-content/70 hover:bg-white/10 hover:text-base-content"
+                      ? "bg-primary/28 text-primary-content ring-1 ring-inset ring-primary/45"
+                      : "bg-white/[0.04] text-base-content/90 ring-1 ring-inset ring-white/[0.06] hover:bg-white/[0.09] hover:text-base-content hover:ring-white/12"
                   }`}
-                  aria-label="搜索或浏览全部来源"
+                  aria-label={sourcePickerAriaLabel}
+                  aria-keyshortcuts={urlSyncEnabled ? (isMacPlatform ? "Meta+K /" : "Control+K /") : undefined}
                   aria-haspopup="dialog"
                   aria-controls={isSourceOverflowMenuOpen ? sourcePickerId : undefined}
                   aria-expanded={isSourceOverflowMenuOpen}
+                  title={sourcePickerTitle}
                   onClick={() => setIsSourceOverflowMenuOpen((prev) => !prev)}
                 >
-                  <Search size={13} aria-hidden="true" />
-                  <span className="tabular-nums">
-                    {overflowSourceOptions.length > 0 ? `全部 ${sourceOptions.length}` : "搜索"}
-                  </span>
-                  <kbd className="hidden rounded border border-white/15 bg-black/25 px-1 py-px font-mono text-[10px] leading-tight text-base-content/60 lg:inline">
-                    ⌘K
-                  </kbd>
-                  <ChevronDown
-                    size={13}
+                  <Search
+                    size={14}
                     aria-hidden="true"
-                    className={`transition-transform duration-150 ${isSourceOverflowMenuOpen ? "rotate-180" : ""}`}
+                    className={isSourceOverflowMenuOpen ? "text-primary-content/85" : "text-base-content/75"}
                   />
+                  {overflowSourceOptions.length > 0 ? (
+                    <span className="inline-flex items-baseline gap-1">
+                      <span>全部</span>{" "}
+                      <span
+                        className={`tabular-nums text-xs font-normal ${
+                          isSourceOverflowMenuOpen ? "text-primary-content/75" : "text-base-content/60"
+                        }`}
+                      >
+                        {selectableSourceCount}
+                      </span>
+                    </span>
+                  ) : (
+                    <span>搜索</span>
+                  )}
                 </button>
               </div>
             ) : null}
@@ -430,12 +467,13 @@ export function BenchmarkMatrixTopControls({
                 <button
                   type="button"
                   data-source-tab-measure="more"
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[13px] pl-2.5 pr-3.5 text-[13px] font-medium whitespace-nowrap"
                 >
-                  <Search size={13} />
-                  <span className="tabular-nums">全部 {sourceOptions.length}</span>
-                  <kbd className="hidden rounded px-1 font-mono text-[10px] lg:inline">⌘K</kbd>
-                  <ChevronDown size={13} />
+                  <Search size={14} />
+                  <span className="inline-flex items-baseline gap-1">
+                    <span>全部</span>{" "}
+                    <span className="tabular-nums text-xs font-normal">{selectableSourceCount}</span>
+                  </span>
                 </button>
               ) : null}
             </div>

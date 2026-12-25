@@ -1250,10 +1250,10 @@ describe("BenchmarkMatrix source tabs", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "搜索或浏览全部来源" })).toHaveTextContent("全部 5");
+      expect(screen.getByRole("button", { name: "搜索或浏览全部 4 个来源" })).toHaveTextContent("全部 4");
     });
 
-    const trigger = screen.getByRole("button", { name: "搜索或浏览全部来源" });
+    const trigger = screen.getByRole("button", { name: "搜索或浏览全部 4 个来源" });
     const tablist = screen.getByRole("tablist");
     expect(tablist.contains(trigger)).toBe(false);
     expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
@@ -1365,10 +1365,10 @@ describe("BenchmarkMatrix source tabs", () => {
     window.dispatchEvent(new Event("resize"));
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "搜索或浏览全部来源" })).toHaveTextContent("全部 5");
+      expect(screen.getByRole("button", { name: "搜索或浏览全部 4 个来源" })).toHaveTextContent("全部 4");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部 4 个来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
     const s1Button = dialog.querySelector('[data-source-picker-item="text:S1"] button');
     expect(s1Button).not.toBeNull();
@@ -1620,7 +1620,7 @@ describe("BenchmarkMatrix source tabs", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "搜索或浏览全部来源" })).toHaveTextContent("全部 6");
+      expect(screen.getByRole("button", { name: "搜索或浏览全部 5 个来源" })).toHaveTextContent("全部 5");
     });
 
     // 第一行仅包含 All, Artificial Analysis, Gamma_VeryRecent
@@ -1629,7 +1629,7 @@ describe("BenchmarkMatrix source tabs", () => {
     expect(firstRowLabels).toEqual(["All", "Artificial Analysis", "Gamma_VeryRecent"]);
 
     // 展开选择面板并切换到名称排序
-    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部 5 个来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
     fireEvent.click(within(dialog).getByRole("button", { name: "名称" }));
 
@@ -1708,7 +1708,7 @@ describe("BenchmarkMatrix source tabs", () => {
     });
 
     // 再次打开后，焦点仍在触发按钮上时按 Esc 也能关闭面板
-    const trigger = screen.getByRole("button", { name: "搜索或浏览全部来源" });
+    const trigger = screen.getByRole("button", { name: "搜索或浏览全部 3 个来源" });
     fireEvent.click(trigger);
     await screen.findByRole("dialog", { name: "选择数据源" });
     trigger.focus();
@@ -1751,7 +1751,7 @@ describe("BenchmarkMatrix source tabs", () => {
       />
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部 2 个来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
 
     // 鼠标移出容器不会自动关闭面板
@@ -1807,7 +1807,7 @@ describe("BenchmarkMatrix source tabs", () => {
     const measureNodes = container.querySelectorAll('[data-source-tab-measure="item"]');
     expect(measureNodes.length).toBeLessThanOrEqual(16);
 
-    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部 22 个来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
     expect(within(dialog).getByRole("region", { name: "总览" })).toBeInTheDocument();
 
@@ -1848,7 +1848,7 @@ describe("BenchmarkMatrix source tabs", () => {
       />
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部 5 个来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
     const getSectionLabels = () => Array.from(dialog.querySelectorAll("section[aria-label]"))
       .map((el) => el.getAttribute("aria-label"));
@@ -1878,7 +1878,7 @@ describe("BenchmarkMatrix source tabs", () => {
       />
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部 2 个来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
 
     // 最近访问横条保持单行裁剪且无滚动条
