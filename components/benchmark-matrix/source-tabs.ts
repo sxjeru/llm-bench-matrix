@@ -187,8 +187,8 @@ export function useMatrixSourceTabs({
     source.key === SOURCE_ALL ? source.label : sourceTabDisplayLabel(source.key)
   ), []);
 
-  const getSourceTabBrandDotColor = useCallback(
-    (source: SourceOption) => sourceMetaByKey.get(source.key)?.brandDotColor ?? null,
+  const getSourceTabTextColor = useCallback(
+    (source: SourceOption) => sourceMetaByKey.get(source.key)?.configuredBrandColor ?? null,
     [sourceMetaByKey]
   );
 
@@ -452,7 +452,7 @@ export function useMatrixSourceTabs({
     recentSourceKeys,
     togglePinnedSource,
     getSourceTabDisplayText,
-    getSourceTabBrandDotColor,
+    getSourceTabTextColor,
     getSourceTabTitle,
     setSourceAndUrl
   };

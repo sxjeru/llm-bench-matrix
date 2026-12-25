@@ -5,7 +5,6 @@ import {
   Eye,
   EyeOff,
   ImageDown,
-  Layers,
   Minimize2,
   Search,
   Table2
@@ -30,7 +29,7 @@ import { SourcePickerPanel } from "./source-picker-panel";
 import type { SourceMeta } from "./source-meta";
 import type { ExportPresetKey } from "./types";
 import type { SourceOption } from "./selectors";
-import { isArtificialAnalysisSource, isCompareModifierClick } from "./utils";
+import { isCompareModifierClick } from "./utils";
 
 type TopControlsProps = {
   sourceTabsMenuRef: RefObject<HTMLDivElement | null>;
@@ -51,7 +50,7 @@ type TopControlsProps = {
   setIsSourceOverflowMenuOpen: Dispatch<SetStateAction<boolean>>;
   setSourceAndUrl: (sourceKey: string) => void;
   getSourceTabDisplayText: (source: SourceOption) => string;
-  getSourceTabBrandDotColor: (source: SourceOption) => string | null;
+  getSourceTabTextColor: (source: SourceOption) => string | null;
   getSourceTabTitle: (source: SourceOption) => string;
   urlSyncEnabled: boolean;
   isFullscreen: boolean;
@@ -128,40 +127,25 @@ function selectTabLabelTextAfterRerender(button: HTMLElement) {
 
 function SourceTabLabel({
   text,
-  brandDotColor,
-  isAll,
-  isAggregator,
+  textColor,
   isActive
 }: {
   text: string;
-  brandDotColor: string | null;
-  isAll: boolean;
-  isAggregator: boolean;
+  textColor: string | null;
   isActive: boolean;
 }) {
+  const [firstCharacter = "", ...restCharacters] = Array.from(text);
+  const restText = restCharacters.join("");
+
   return (
-    <span className="inline-flex items-center gap-1.5 text-sm">
-      {isAll ? (
-        <Layers size={12} className="shrink-0 opacity-85" aria-hidden="true" />
-      ) : isAggregator ? (
-        <span
-          aria-hidden="true"
-          data-source-brand-dot="1"
-          className="inline-block h-2 w-2 shrink-0 rotate-45 rounded-[2px]"
-          style={{ backgroundColor: brandDotColor ?? "#38bdf8" }}
-        />
-      ) : brandDotColor ? (
-        <span
-          aria-hidden="true"
-          data-source-brand-dot="1"
-          className="inline-block h-2 w-2 shrink-0 rounded-full"
-          style={{ backgroundColor: brandDotColor }}
-        />
-      ) : null}
-      <span className="source-tab-label" data-label={text}>
-        <span className={`source-tab-label-text ${isActive ? "font-semibold" : "font-medium"}`}>
-          {text}
-        </span>
+    <span
+      className="source-tab-label text-sm"
+      data-label={text}
+      style={!isActive && textColor ? { color: textColor } : undefined}
+    >
+      <span className={`source-tab-label-text ${isActive ? "font-bold" : "font-medium"}`}>
+        {firstCharacter ? <span className="font-bold">{firstCharacter}</span> : null}
+        {restText}
       </span>
     </span>
   );
@@ -194,7 +178,7 @@ export function BenchmarkMatrixTopControls({
   setIsSourceOverflowMenuOpen,
   setSourceAndUrl,
   getSourceTabDisplayText,
-  getSourceTabBrandDotColor,
+  getSourceTabTextColor,
   getSourceTabTitle,
   urlSyncEnabled,
   isFullscreen,
@@ -288,9 +272,7 @@ export function BenchmarkMatrixTopControls({
   const renderSourceTabLabel = (source: SourceOption) => (
     <SourceTabLabel
       text={getSourceTabDisplayText(source)}
-      brandDotColor={getSourceTabBrandDotColor(source)}
-      isAll={source.key === SOURCE_ALL}
-      isAggregator={source.key !== SOURCE_ALL && isArtificialAnalysisSource(source.key)}
+      textColor={getSourceTabTextColor(source)}
       isActive={activeSource === source.key}
     />
   );
@@ -313,7 +295,7 @@ export function BenchmarkMatrixTopControls({
             <div
               role="tablist"
               aria-label="快捷数据源"
-              className="tabs flex min-w-0 flex-1 flex-nowrap items-center overflow-hidden whitespace-nowrap"
+              className="tabs flex h-full min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden whitespace-nowrap rounded-[13px]"
             >
               {visibleSourceOptions.map((source) => {
                 const isActive = activeSource === source.key;
@@ -323,10 +305,10 @@ export function BenchmarkMatrixTopControls({
                     type="button"
                     role="tab"
                     aria-selected={isActive}
-                    className={`tab relative h-9 min-h-0 shrink-0 overflow-visible rounded-xl !pl-2.5 !pr-[10px] text-base-content/85 transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+                    className={`tab relative h-9 min-h-0 shrink-0 overflow-visible rounded-[13px] !pl-2.5 !pr-[10px] text-base-content/80 transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
                       isActive
-                        ? "tab-active source-tab-active-underline !rounded-xl !bg-primary/55 !text-primary-content shadow-[0_6px_20px_rgba(93,167,255,0.24)]"
-                        : "hover:!rounded-xl hover:bg-white/10 hover:text-base-content"
+                        ? "tab-active !rounded-[13px] !bg-primary/55 !text-primary-content shadow-[0_2px_12px_rgba(93,167,255,0.26),inset_0_1px_0_rgba(255,255,255,0.18)]"
+                        : "hover:!rounded-[13px] hover:bg-white/10 hover:text-base-content"
                     }`}
                     onClick={(event) => {
                       // 拖选页签文字后松开鼠标会触发 click，此时不切换数据源

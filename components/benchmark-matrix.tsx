@@ -482,7 +482,7 @@ export function BenchmarkMatrix({
     recentSourceKeys,
     togglePinnedSource,
     getSourceTabDisplayText,
-    getSourceTabBrandDotColor,
+    getSourceTabTextColor,
     getSourceTabTitle,
     setSourceAndUrl
   } = useMatrixSourceTabs({
@@ -2016,7 +2016,7 @@ export function BenchmarkMatrix({
         setIsSourceOverflowMenuOpen={setIsSourceOverflowMenuOpen}
         setSourceAndUrl={setSourceAndUrl}
         getSourceTabDisplayText={getSourceTabDisplayText}
-        getSourceTabBrandDotColor={getSourceTabBrandDotColor}
+        getSourceTabTextColor={getSourceTabTextColor}
         getSourceTabTitle={getSourceTabTitle}
         urlSyncEnabled={urlSyncEnabled}
         isFullscreen={isFullscreen}

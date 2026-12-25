@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  ArrowDownAZ,
+  ArrowDownWideNarrow,
   Check,
   ChevronDown,
   ChevronUp,
@@ -19,6 +21,7 @@ import {
   filterAndSortSourceMeta,
   formatSourceShortTime,
   SOURCE_GROUP_COLLAPSE_THRESHOLD,
+  type SourceGroupSortMode,
   type SourceMeta,
   type SourcePickerScope,
   type SourcePickerSortMode
@@ -118,10 +121,12 @@ export function SourcePickerPanel({
 
   const [query, setQuery] = useState("");
   const [sortMode, setSortMode] = useState<SourcePickerSortMode>("provider");
+  const [groupSortMode, setGroupSortMode] = useState<SourceGroupSortMode>("count");
   const [scope, setScope] = useState<SourcePickerScope>("all");
   const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [keyboardIndex, setKeyboardIndex] = useState<number | null>(null);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
 
@@ -129,7 +134,8 @@ export function SourcePickerPanel({
     setPrevIsOpen(isOpen);
     if (!isOpen) {
       setQuery("");
-      setActiveIndex(0);
+      setKeyboardIndex(null);
+      setHoveredKey(null);
     }
   }
 
@@ -163,8 +169,8 @@ export function SourcePickerPanel({
   );
 
   const allGroups = useMemo(
-    () => buildSourceMetaGroups(sourceMetaList),
-    [sourceMetaList]
+    () => buildSourceMetaGroups(sourceMetaList, groupSortMode),
+    [sourceMetaList, groupSortMode]
   );
 
   const trimmedQuery = query.trim();
@@ -187,8 +193,8 @@ export function SourcePickerPanel({
 
   const visibleGroups = useMemo(() => {
     if (isSearching || sortMode !== "provider") return [];
-    return buildSourceMetaGroups(filteredItems);
-  }, [isSearching, sortMode, filteredItems]);
+    return buildSourceMetaGroups(filteredItems, groupSortMode);
+  }, [isSearching, sortMode, filteredItems, groupSortMode]);
 
   const shouldCollapseGroups = !isSearching && sortMode === "provider" && scope === "all" && !selectedGroupKey;
 
@@ -219,8 +225,10 @@ export function SourcePickerPanel({
     return result;
   }, [isSearching, sortMode, filteredItems, visibleGroups, shouldCollapseGroups, expandedGroups, activeSource]);
 
-  const activeItemIndex = navigableItems.length === 0 ? -1 : Math.min(activeIndex, navigableItems.length - 1);
-  const activeKey = activeItemIndex >= 0 ? navigableItems[activeItemIndex]?.key ?? null : null;
+  const activeKeyboardIndex =
+    keyboardIndex === null || navigableItems.length === 0
+      ? null
+      : Math.min(keyboardIndex, navigableItems.length - 1);
 
   const navIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -230,7 +238,13 @@ export function SourcePickerPanel({
     return map;
   }, [navigableItems]);
 
-  // 每次打开面板时聚焦搜索框并重置键盘光标
+  const scrollMainToTop = useCallback(() => {
+    if (scrollAreaRef.current) {
+      scrollAreaRef.current.scrollTop = 0;
+    }
+  }, []);
+
+  // 每次打开面板时聚焦搜索框
   useEffect(() => {
     if (!isOpen) return;
     const rafId = window.requestAnimationFrame(() => {
@@ -246,10 +260,10 @@ export function SourcePickerPanel({
   }, []);
 
   useEffect(() => {
-    if (!isOpen || activeItemIndex < 0) return;
-    const target = scrollAreaRef.current?.querySelector<HTMLElement>(`[data-picker-index="${activeItemIndex}"]`);
+    if (!isOpen || activeKeyboardIndex === null) return;
+    const target = scrollAreaRef.current?.querySelector<HTMLElement>(`[data-picker-index="${activeKeyboardIndex}"]`);
     target?.scrollIntoView?.({ block: "nearest" });
-  }, [isOpen, activeItemIndex]);
+  }, [isOpen, activeKeyboardIndex]);
 
   const handleCopy = useCallback(async (item: SourceMeta) => {
     const ok = await copyTextToClipboard(item.displayText);
@@ -266,26 +280,32 @@ export function SourcePickerPanel({
   const handleSelectScope = (nextScope: SourcePickerScope) => {
     setScope(nextScope);
     setSelectedGroupKey(null);
-    setActiveIndex(0);
+    setKeyboardIndex(null);
+    setHoveredKey(null);
+    scrollMainToTop();
     searchInputRef.current?.focus({ preventScroll: true });
   };
 
   const handleSelectGroup = (groupKey: string) => {
     setScope("all");
     setSelectedGroupKey((prev) => (prev === groupKey ? null : groupKey));
-    setActiveIndex(0);
+    setKeyboardIndex(null);
+    setHoveredKey(null);
+    scrollMainToTop();
     searchInputRef.current?.focus({ preventScroll: true });
   };
 
   const handleClose = useCallback((restoreFocus = false) => {
     setQuery("");
-    setActiveIndex(0);
+    setKeyboardIndex(null);
+    setHoveredKey(null);
     onClose(restoreFocus);
   }, [onClose]);
 
   const handleSelectSource = useCallback((sourceKey: string) => {
     setQuery("");
-    setActiveIndex(0);
+    setKeyboardIndex(null);
+    setHoveredKey(null);
     onSelectSource(sourceKey);
   }, [onSelectSource]);
 
@@ -297,7 +317,9 @@ export function SourcePickerPanel({
       event.stopPropagation();
       if (query) {
         setQuery("");
-        setActiveIndex(0);
+        setKeyboardIndex(null);
+        setHoveredKey(null);
+        scrollMainToTop();
         return;
       }
       handleClose(true);
@@ -308,12 +330,22 @@ export function SourcePickerPanel({
       if (navigableItems.length === 0) return;
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setActiveIndex((prev) => (prev + step + navigableItems.length) % navigableItems.length);
+      const baseIndex = activeKeyboardIndex !== null
+        ? activeKeyboardIndex
+        : hoveredKey !== null
+          ? (navIndexByKey.get(hoveredKey) ?? null)
+          : null;
+      const nextIndex = baseIndex === null
+        ? (step > 0 ? 0 : navigableItems.length - 1)
+        : (baseIndex + step + navigableItems.length) % navigableItems.length;
+      setHoveredKey(null);
+      setKeyboardIndex(nextIndex);
       return;
     }
 
     if (event.key === "Enter" && event.target === searchInputRef.current) {
-      const target = activeItemIndex >= 0 ? navigableItems[activeItemIndex] : null;
+      const targetIndex = activeKeyboardIndex ?? (isSearching ? 0 : null);
+      const target = targetIndex !== null ? navigableItems[targetIndex] : null;
       if (!target) return;
       event.preventDefault();
       handleSelectSource(target.key);
@@ -327,28 +359,37 @@ export function SourcePickerPanel({
     const isPinned = pinnedSet.has(item.key);
     const isCopied = copiedKey === item.key;
     const navIndex = navIndexByKey.get(item.key) ?? -1;
-    const isKeyboardFocused = navIndex >= 0 && activeKey === item.key && navIndex === activeItemIndex;
+    const isHovered = hoveredKey === item.key;
+    const isFocused = isHovered || (hoveredKey === null && navIndex >= 0 && navIndex === activeKeyboardIndex);
     const timeLabel = formatSourceShortTime(item.latestUpdatedAtMs ?? item.earliestAddedAtMs, sourceNewReferenceTime);
+    const showPersistentActions = isPinned || isCopied;
 
     return (
       <div
         key={item.key}
         data-picker-index={navIndex >= 0 ? navIndex : undefined}
         data-source-picker-item={item.key}
-        className={`source-picker-item group flex min-w-0 items-center gap-1 rounded-lg border px-1.5 py-1 transition-colors ${
+        data-focused={isFocused ? "1" : "0"}
+        className={`source-picker-item group relative flex min-w-0 items-center rounded-lg border px-1.5 py-1 transition-colors ${
           isSelected
-            ? "border-primary/55 bg-primary/20 text-primary-content"
-            : isKeyboardFocused
-              ? "border-white/25 bg-white/10 text-base-content"
-              : "border-transparent bg-white/[0.02] text-base-content/85 hover:border-white/12 hover:bg-white/[0.07]"
+            ? "border-sky-400/50 bg-sky-500/20 text-white"
+            : isFocused
+              ? "border-white/20 bg-white/[0.1] text-slate-50"
+              : "border-transparent bg-white/[0.025] text-slate-200/90 hover:border-white/15 hover:bg-white/[0.08]"
         }`}
         onMouseEnter={() => {
-          if (navIndex >= 0) setActiveIndex(navIndex);
+          setHoveredKey(item.key);
+          setKeyboardIndex(null);
+        }}
+        onMouseLeave={() => {
+          setHoveredKey((prev) => (prev === item.key ? null : prev));
         }}
       >
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-2 rounded py-0.5 pl-0.5 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+          className={`flex min-w-0 flex-1 items-center gap-2 rounded py-0.5 pl-0.5 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400/80 ${
+            !item.isAll ? (showPersistentActions ? "pr-[52px]" : "pr-1 sm:group-hover:pr-[52px] sm:group-focus-within:pr-[52px]") : "pr-1"
+          }`}
           aria-pressed={isSelected}
           title={getSourceTitle(item.key)}
           onClick={(event) => {
@@ -366,25 +407,29 @@ export function SourcePickerPanel({
             </span>
           ) : null}
           {isSearching && item.providerName && item.providerName !== item.displayText ? (
-            <span className="hidden shrink-0 rounded bg-white/6 px-1.5 py-px text-[10px] text-base-content/50 sm:inline">
+            <span className="hidden shrink-0 rounded bg-white/8 px-1.5 py-px text-[10px] text-slate-300/75 sm:inline">
               <HighlightText text={item.providerName} query={trimmedQuery} />
             </span>
           ) : null}
           {timeLabel && !item.isAll ? (
-            <span className="shrink-0 text-[10px] tabular-nums text-base-content/45">
+            <span className="shrink-0 text-[10px] tabular-nums text-slate-300/55">
               {timeLabel}
             </span>
           ) : null}
         </button>
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          {!item.isAll ? (
+        {!item.isAll ? (
+          <div
+            className={`absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 transition-opacity ${
+              showPersistentActions
+                ? "opacity-100"
+                : "opacity-80 sm:pointer-events-none sm:opacity-0 sm:group-hover:pointer-events-auto sm:group-hover:opacity-100 sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100"
+            }`}
+          >
             <button
               type="button"
-              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-opacity hover:bg-white/12 hover:text-base-content focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
-                isCopied
-                  ? "text-emerald-300 opacity-100"
-                  : "text-base-content/45 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-white/15 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400/80 ${
+                isCopied ? "text-emerald-300" : "text-slate-300/70"
               }`}
               aria-label={`复制 ${item.displayText}`}
               title={isCopied ? "已复制" : "复制名称"}
@@ -392,25 +437,21 @@ export function SourcePickerPanel({
             >
               {isCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
             </button>
-          ) : null}
 
-          {!item.isAll ? (
             <button
               type="button"
-              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-opacity hover:bg-white/12 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
-                isPinned
-                  ? "text-amber-300 opacity-100"
-                  : "text-base-content/45 opacity-70 hover:text-amber-200 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400/80 ${
+                isPinned ? "text-amber-300" : "text-slate-300/70 hover:text-amber-200"
               }`}
               aria-label={isPinned ? `取消收藏 ${item.displayText}` : `收藏 ${item.displayText}`}
               aria-pressed={isPinned}
-              title={isPinned ? "取消收藏" : "收藏到快捷栏"}
+              title={isPinned ? "取消收藏" : "收藏"}
               onClick={() => onTogglePinnedSource(item.key)}
             >
               <Star size={12} fill={isPinned ? "currentColor" : "none"} aria-hidden="true" />
             </button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
       </div>
     );
   };
@@ -456,30 +497,35 @@ export function SourcePickerPanel({
         onKeyDown={handleKeyDown}
       >
         {/* 头部：搜索 + 排序 + 关闭 */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-white/10 px-3 py-2.5">
-          <div className="relative flex min-w-[180px] flex-1 items-center">
-            <Search size={14} className="pointer-events-none absolute left-2.5 text-base-content/45" aria-hidden="true" />
+        <div className="flex flex-wrap items-center gap-2 border-b border-white/12 px-3 py-2.5">
+          <div className="relative flex min-w-[200px] flex-1 items-center">
+            <Search size={14} className="pointer-events-none absolute left-2.5 text-slate-300/55" aria-hidden="true" />
             <input
               ref={searchInputRef}
               type="search"
               autoComplete="off"
-              className="h-9 w-full rounded-xl border border-white/12 bg-slate-950/60 pl-8 pr-8 text-sm text-base-content placeholder:text-base-content/40 focus:border-primary/60 focus:outline-none"
+              className="source-picker-search-input h-9 w-full rounded-xl border border-white/15 bg-slate-950/45 pl-8 pr-8 text-sm text-slate-100 placeholder:text-slate-300/45 transition-colors focus:border-sky-400/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/35"
               placeholder="搜索来源名称或厂商（支持 ^ ! 语法）"
               aria-label="搜索数据源"
               value={query}
               onChange={(event) => {
-                setQuery(event.target.value);
-                setActiveIndex(0);
+                const next = event.target.value;
+                setQuery(next);
+                setHoveredKey(null);
+                setKeyboardIndex(next.trim() ? 0 : null);
+                scrollMainToTop();
               }}
             />
             {query ? (
               <button
                 type="button"
                 aria-label="清除搜索"
-                className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-base-content/50 hover:bg-white/10 hover:text-base-content"
+                className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-300/60 transition-colors hover:bg-white/12 hover:text-white"
                 onClick={() => {
                   setQuery("");
-                  setActiveIndex(0);
+                  setKeyboardIndex(null);
+                  setHoveredKey(null);
+                  scrollMainToTop();
                   searchInputRef.current?.focus({ preventScroll: true });
                 }}
               >
@@ -488,7 +534,7 @@ export function SourcePickerPanel({
             ) : null}
           </div>
 
-          <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-slate-950/45 p-0.5 text-xs">
+          <div className="flex shrink-0 items-center gap-0.5 rounded-xl border border-white/12 bg-slate-950/35 p-0.5 text-xs">
             {(
               [
                 { value: "provider", label: "厂商分组" },
@@ -500,14 +546,16 @@ export function SourcePickerPanel({
                 key={option.value}
                 type="button"
                 aria-pressed={sortMode === option.value}
-                className={`rounded-lg px-2 py-1 transition-colors ${
+                className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 transition-colors ${
                   sortMode === option.value
-                    ? "bg-primary/40 font-semibold text-primary-content"
-                    : "text-base-content/65 hover:bg-white/8 hover:text-base-content"
+                    ? "bg-sky-500/30 font-semibold text-white"
+                    : "text-slate-300/75 hover:bg-white/10 hover:text-white"
                 }`}
                 onClick={() => {
                   setSortMode(option.value);
-                  setActiveIndex(0);
+                  setKeyboardIndex(null);
+                  setHoveredKey(null);
+                  scrollMainToTop();
                 }}
               >
                 {option.label}
@@ -518,7 +566,7 @@ export function SourcePickerPanel({
           <button
             type="button"
             aria-label="关闭数据源面板"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-base-content/55 hover:bg-white/10 hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-300/65 transition-colors hover:bg-white/12 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400/80"
             onClick={() => handleClose(true)}
           >
             <X size={15} aria-hidden="true" />
@@ -581,16 +629,16 @@ export function SourcePickerPanel({
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <aside
             aria-label="数据源筛选"
-            className="source-picker-scroll hidden w-[196px] shrink-0 overflow-y-auto border-r border-white/10 p-2 md:block"
+            className="hidden w-[204px] shrink-0 flex-col border-r border-white/12 md:flex"
           >
-            <div className="space-y-0.5 text-xs">
+            <div className="shrink-0 space-y-0.5 p-2 text-xs">
               <button
                 type="button"
                 aria-pressed={scope === "all" && !selectedGroupKey}
                 className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
                   scope === "all" && !selectedGroupKey
-                    ? "bg-primary/25 font-semibold text-primary-content"
-                    : "text-base-content/75 hover:bg-white/8 hover:text-base-content"
+                    ? "bg-sky-500/25 font-semibold text-white"
+                    : "text-slate-200/80 hover:bg-white/10 hover:text-white"
                 }`}
                 onClick={() => handleSelectScope("all")}
               >
@@ -606,8 +654,8 @@ export function SourcePickerPanel({
                 aria-pressed={scope === "pinned"}
                 className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
                   scope === "pinned"
-                    ? "bg-amber-500/20 font-semibold text-amber-200"
-                    : "text-base-content/75 hover:bg-white/8 hover:text-base-content"
+                    ? "bg-amber-500/22 font-semibold text-amber-200"
+                    : "text-slate-200/80 hover:bg-white/10 hover:text-white"
                 }`}
                 onClick={() => handleSelectScope("pinned")}
               >
@@ -623,8 +671,8 @@ export function SourcePickerPanel({
                 aria-pressed={scope === "recent"}
                 className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
                   scope === "recent"
-                    ? "bg-primary/25 font-semibold text-primary-content"
-                    : "text-base-content/75 hover:bg-white/8 hover:text-base-content"
+                    ? "bg-sky-500/25 font-semibold text-white"
+                    : "text-slate-200/80 hover:bg-white/10 hover:text-white"
                 }`}
                 onClick={() => handleSelectScope("recent")}
               >
@@ -637,11 +685,12 @@ export function SourcePickerPanel({
 
               <button
                 type="button"
+                title="最近 3 天内更新，或最新更新的前 2 个来源"
                 aria-pressed={scope === "new"}
                 className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
                   scope === "new"
-                    ? "bg-emerald-500/20 font-semibold text-emerald-200"
-                    : "text-base-content/75 hover:bg-white/8 hover:text-base-content"
+                    ? "bg-emerald-500/22 font-semibold text-emerald-200"
+                    : "text-slate-200/80 hover:bg-white/10 hover:text-white"
                 }`}
                 onClick={() => handleSelectScope("new")}
               >
@@ -654,11 +703,33 @@ export function SourcePickerPanel({
             </div>
 
             {allGroups.length > 0 ? (
-              <div className="mt-3 border-t border-white/10 pt-2">
-                <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-base-content/45">
-                  厂商 / 家族
+              <div className="flex min-h-0 flex-1 flex-col border-t border-white/10 px-2 pb-2 pt-2">
+                <div className="mb-1 flex shrink-0 items-center justify-between gap-1 px-1.5">
+                  <span className="text-[10px] font-semibold tracking-wider text-slate-300/55">
+                    厂商 / 家族
+                  </span>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-slate-300/70 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400/80"
+                    aria-label={groupSortMode === "count" ? "切换为按字母排序" : "切换为按数量排序"}
+                    title={groupSortMode === "count" ? "当前按来源数倒序，点击切换为按字母排序" : "当前按字母排序，点击切换为按来源数倒序"}
+                    onClick={() => setGroupSortMode((prev) => (prev === "count" ? "alpha" : "count"))}
+                  >
+                    {groupSortMode === "count" ? (
+                      <>
+                        <ArrowDownWideNarrow size={11} aria-hidden="true" />
+                        数量
+                      </>
+                    ) : (
+                      <>
+                        <ArrowDownAZ size={11} aria-hidden="true" />
+                        字母
+                      </>
+                    )}
+                  </button>
                 </div>
-                <div className="space-y-0.5 text-xs">
+
+                <div className="source-picker-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0.5 text-xs">
                   {allGroups.map((group) => {
                     const isActiveGroup = scope === "all" && selectedGroupKey === group.key;
                     return (
@@ -668,8 +739,8 @@ export function SourcePickerPanel({
                         aria-pressed={isActiveGroup}
                         className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left transition-colors ${
                           isActiveGroup
-                            ? "bg-white/14 font-semibold text-base-content"
-                            : "text-base-content/70 hover:bg-white/8 hover:text-base-content"
+                            ? "bg-white/16 font-semibold text-white"
+                            : "text-slate-200/75 hover:bg-white/10 hover:text-white"
                         }`}
                         onClick={() => handleSelectGroup(group.key)}
                       >
@@ -677,7 +748,7 @@ export function SourcePickerPanel({
                           <span
                             aria-hidden="true"
                             className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: group.brandDotColor ?? "rgba(148, 163, 184, 0.5)" }}
+                            style={{ backgroundColor: group.brandDotColor ?? "rgba(148, 163, 184, 0.55)" }}
                           />
                           <span className="truncate">{group.label}</span>
                         </span>
@@ -695,16 +766,19 @@ export function SourcePickerPanel({
           <div
             ref={scrollAreaRef}
             className="source-picker-scroll min-w-0 flex-1 overflow-y-auto p-3"
+            onMouseLeave={() => setHoveredKey(null)}
           >
             {isSearching ? (
-              <div className="mb-2 flex items-center justify-between text-[11px] text-base-content/55">
+              <div className="mb-2 flex items-center justify-between text-[11px] text-slate-300/65">
                 <span>匹配 {filteredItems.length} / {scopedBaseItems.length} 个来源</span>
                 <button
                   type="button"
                   className="text-sky-300 hover:underline"
                   onClick={() => {
                     setQuery("");
-                    setActiveIndex(0);
+                    setKeyboardIndex(null);
+                    setHoveredKey(null);
+                    scrollMainToTop();
                     searchInputRef.current?.focus({ preventScroll: true });
                   }}
                 >

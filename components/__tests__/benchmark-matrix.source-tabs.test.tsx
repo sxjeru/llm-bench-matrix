@@ -416,7 +416,7 @@ describe("BenchmarkMatrix source tabs", () => {
     expect(ornithTabs).toEqual(["Ornith-1.0-27B", "Ornith-1.0-9B", "Ornith-1.0-3B"]);
   });
 
-  test("source 页签使用品牌圆点区分厂商，正文保持中性色，选中态保留圆点并带下划线标记", async () => {
+  test("source 页签恢复品牌文本上色与首字符加粗，选中后恢复亮白加粗且无下划线", async () => {
     await renderReady(
       <BenchmarkMatrix
         sourceOptions={["text:Claude Opus 4.7"]}
@@ -438,26 +438,25 @@ describe("BenchmarkMatrix source tabs", () => {
     );
 
     const sourceTab = screen.getByRole("tab", { name: "Claude Opus 4.7" });
-    const dot = sourceTab.querySelector('[data-source-brand-dot="1"]') as HTMLElement;
     const label = sourceTab.querySelector(".source-tab-label") as HTMLElement;
     const visibleText = sourceTab.querySelector(".source-tab-label-text");
+    const firstCharacter = sourceTab.querySelector("span.font-bold");
 
     expect(sourceTab.parentElement).toHaveClass("tabs");
     expect(label).toHaveTextContent("Claude Opus 4.7");
-    expect(label.style.color).toBe("");
-    expect(dot).toHaveStyle({ backgroundColor: "rgb(240, 240, 240)" });
+    expect(label).toHaveStyle({ color: "rgb(240, 240, 240)" });
     expect(visibleText).toHaveClass("font-medium");
+    expect(firstCharacter).toHaveTextContent("C");
 
     fireEvent.click(sourceTab);
 
     await waitFor(() => {
       expect(sourceTab).toHaveClass("tab-active");
-      expect(sourceTab).toHaveClass("source-tab-active-underline");
     });
 
+    expect(sourceTab).not.toHaveClass("source-tab-active-underline");
     expect(label.style.color).toBe("");
-    expect(dot).toHaveStyle({ backgroundColor: "rgb(240, 240, 240)" });
-    expect(visibleText).toHaveClass("font-semibold");
+    expect(visibleText).toHaveClass("font-bold");
   });
 
   test("未配置自定义 provider 颜色的 source 页签不使用 fallback 颜色", async () => {
@@ -527,9 +526,9 @@ describe("BenchmarkMatrix source tabs", () => {
     );
 
     const sourceTab = screen.getByRole("tab", { name: "Claude Opus 4.7" });
-    const dot = sourceTab.querySelector('[data-source-brand-dot="1"]') as HTMLElement;
+    const label = sourceTab.querySelector(".source-tab-label") as HTMLElement;
 
-    expect(dot).toHaveStyle({ backgroundColor: "rgb(240, 240, 240)" });
+    expect(label).toHaveStyle({ color: "rgb(240, 240, 240)" });
   });
 
   test("非全部 source 页签优先展示 source 同系列模型，再按系列覆盖率和模型名排序", async () => {
@@ -1808,11 +1807,54 @@ describe("BenchmarkMatrix source tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
-    const lingSection = within(dialog).getByRole("region", { name: "LingLab" });
+    expect(within(dialog).getByRole("region", { name: "总览" })).toBeInTheDocument();
 
+    const lingSection = within(dialog).getByRole("region", { name: "LingLab" });
     expect(lingSection.querySelectorAll("[data-source-picker-item]")).toHaveLength(4);
     fireEvent.click(within(lingSection).getByRole("button", { name: "展开其余 2 个" }));
     expect(lingSection.querySelectorAll("[data-source-picker-item]")).toHaveLength(6);
+
+    // 悬停高亮，移开到空白后立即取消高亮
+    const firstLingItem = lingSection.querySelector("[data-source-picker-item]") as HTMLElement;
+    expect(firstLingItem).toHaveAttribute("data-focused", "0");
+    fireEvent.mouseEnter(firstLingItem);
+    expect(firstLingItem).toHaveAttribute("data-focused", "1");
+    fireEvent.mouseLeave(firstLingItem);
+    expect(firstLingItem).toHaveAttribute("data-focused", "0");
+  });
+
+  test("厂商 / 家族列表默认按数量倒序，点击排序按钮切换为按字母排序", async () => {
+    await renderReady(
+      <BenchmarkMatrix
+        sourceOptions={[
+          "text:Alpha-1",
+          "text:Alpha-2",
+          "text:Zeta-1",
+          "text:Zeta-2",
+          "text:Zeta-3"
+        ]}
+        rows={[
+          { providerName: "AlphaLab", modelName: "Alpha-1", benchmarkName: "B1", benchmarkType: "General", benchTime: "2026-05-01T00:00:00.000Z", valueRaw: "80", valueNum: 80, source: "text:Alpha-1" },
+          { providerName: "AlphaLab", modelName: "Alpha-2", benchmarkName: "B1", benchmarkType: "General", benchTime: "2026-05-01T00:00:00.000Z", valueRaw: "80", valueNum: 80, source: "text:Alpha-2" },
+          { providerName: "ZetaLab", modelName: "Zeta-1", benchmarkName: "B1", benchmarkType: "General", benchTime: "2026-05-01T00:00:00.000Z", valueRaw: "80", valueNum: 80, source: "text:Zeta-1" },
+          { providerName: "ZetaLab", modelName: "Zeta-2", benchmarkName: "B1", benchmarkType: "General", benchTime: "2026-05-01T00:00:00.000Z", valueRaw: "80", valueNum: 80, source: "text:Zeta-2" },
+          { providerName: "ZetaLab", modelName: "Zeta-3", benchmarkName: "B1", benchmarkType: "General", benchTime: "2026-05-01T00:00:00.000Z", valueRaw: "80", valueNum: 80, source: "text:Zeta-3" }
+        ]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    const dialog = screen.getByRole("dialog", { name: "选择数据源" });
+    const getSectionLabels = () => Array.from(dialog.querySelectorAll("section[aria-label]"))
+      .map((el) => el.getAttribute("aria-label"));
+
+    expect(getSectionLabels()).toEqual(["总览", "ZetaLab", "AlphaLab"]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "切换为按字母排序" }));
+    expect(getSectionLabels()).toEqual(["总览", "AlphaLab", "ZetaLab"]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "切换为按数量排序" }));
+    expect(getSectionLabels()).toEqual(["总览", "ZetaLab", "AlphaLab"]);
   });
 
 });

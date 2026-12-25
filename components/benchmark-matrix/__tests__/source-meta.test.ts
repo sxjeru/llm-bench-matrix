@@ -57,13 +57,17 @@ describe("source-meta", () => {
     expect(byKey.get("text:Ghost-1")?.groupLabel).toBe("Ghost");
     expect(byKey.get(SOURCE_EMPTY)?.groupKey).toBe(SOURCE_GROUP_OTHER_KEY);
 
-    const groups = buildSourceMetaGroups(list);
-    expect(groups[0]?.key).toBe(SOURCE_GROUP_SPECIAL_KEY);
-    expect(groups.at(-1)?.key).toBe(SOURCE_GROUP_OTHER_KEY);
-    expect(groups.find((g) => g.label === "Anthropic")?.items.map((i) => i.displayText)).toEqual([
+    const groupsByCount = buildSourceMetaGroups(list);
+    expect(groupsByCount[0]?.key).toBe(SOURCE_GROUP_SPECIAL_KEY);
+    expect(groupsByCount[0]?.label).toBe("总览");
+    expect(groupsByCount.at(-1)?.key).toBe(SOURCE_GROUP_OTHER_KEY);
+    expect(groupsByCount.find((g) => g.label === "Anthropic")?.items.map((i) => i.displayText)).toEqual([
       "Claude Opus 5",
       "Claude Sonnet 5"
     ]);
+
+    const groupsByAlpha = buildSourceMetaGroups(list, "alpha");
+    expect(groupsByAlpha.map((g) => g.label)).toEqual(["总览", "Anthropic", "Ghost", "其他来源"]);
   });
 
   test("搜索按相关度排序并支持厂商名与语法过滤", () => {

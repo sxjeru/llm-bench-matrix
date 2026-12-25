@@ -13,6 +13,7 @@ import {
 } from "./utils";
 
 export type SourcePickerSortMode = "provider" | "recent" | "alpha";
+export type SourceGroupSortMode = "count" | "alpha";
 export type SourcePickerScope = "all" | "pinned" | "recent" | "new";
 
 export type SourceMeta = {
@@ -244,7 +245,7 @@ export function buildSourceMetaList(
       return {
         ...item,
         groupKey: SOURCE_GROUP_SPECIAL_KEY,
-        groupLabel: "总览与聚合榜单"
+        groupLabel: "总览"
       };
     }
 
@@ -348,7 +349,10 @@ export function filterAndSortSourceMeta(
   });
 }
 
-export function buildSourceMetaGroups(items: readonly SourceMeta[]): SourceMetaGroup[] {
+export function buildSourceMetaGroups(
+  items: readonly SourceMeta[],
+  groupSortMode: SourceGroupSortMode = "count"
+): SourceMetaGroup[] {
   const groupMap = new Map<string, SourceMetaGroup>();
 
   for (const item of items) {
@@ -385,6 +389,9 @@ export function buildSourceMetaGroups(items: readonly SourceMeta[]): SourceMetaG
     .sort((left, right) => {
       if (left.isPinnedGroup !== right.isPinnedGroup) return left.isPinnedGroup ? -1 : 1;
       if (left.isOtherGroup !== right.isOtherGroup) return left.isOtherGroup ? 1 : -1;
+      if (groupSortMode === "count" && right.items.length !== left.items.length) {
+        return right.items.length - left.items.length;
+      }
       return left.label.localeCompare(right.label, "zh-Hans-CN", { numeric: true, sensitivity: "base" });
     });
 }
