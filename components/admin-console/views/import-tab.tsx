@@ -573,7 +573,7 @@ function MatrixBenchmarkCandidateField({
   return (
     <div ref={anchorRef} className="relative" data-matrix-benchmark-candidate-container="true">
       <input
-        className="input input-bordered input-xs w-full pr-6"
+        className="input input-bordered input-xs w-full pr-6 text-base-content"
         value={inputValue}
         onFocus={() => {
           handleRetryOverlapIfNeeded();
@@ -734,7 +734,7 @@ function MatrixModelCandidateField({
   return (
     <div ref={anchorRef} className="relative" data-matrix-model-candidate-container="true">
       <input
-        className="input input-bordered input-xs w-full min-w-[120px] pr-6"
+        className="input input-bordered input-xs w-full min-w-[120px] pr-6 text-base-content"
         value={inputValue}
         onFocus={() => {
           if (candidateOptions.length > 0) {
@@ -1576,7 +1576,7 @@ export function ImportTab({
                       return (
                         <th
                           key={`matrix-model-${modelName}`}
-                          className={modelWarningSet.has(modelName) ? "bg-warning/20 text-warning-content" : ""}
+                          className={modelWarningSet.has(modelName) ? "bg-warning/20" : ""}
                         >
                           <MatrixModelCandidateField
                             modelName={modelName}
@@ -1644,11 +1644,11 @@ export function ImportTab({
                         <th
                           className={`min-w-[240px] ${
                             warning?.level === "danger"
-                              ? "bg-error/15 text-error"
+                              ? "bg-error/15"
                               : warning?.level === "warn"
-                                ? "bg-warning/15 text-warning-content"
+                                ? "bg-warning/15"
                                 : warning?.level === "info" || hasParenthesesHighlight
-                                  ? "bg-info/15 text-info-content"
+                                  ? "bg-info/15"
                                   : ""
                           }`}
                         >

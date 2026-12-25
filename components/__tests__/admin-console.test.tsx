@@ -833,7 +833,97 @@ describe("AdminConsole text import", () => {
     const benchmarkCell = benchmarkInput.closest("th");
 
     expect(benchmarkCell).toHaveClass("bg-warning/15");
+    expect(benchmarkCell).not.toHaveClass("text-warning-content");
+    expect(benchmarkInput).toHaveClass("text-base-content");
     expect(await screen.findByText("检测到 >100 Elo 数值，但库内不存在 GDPval-AA (Elo)")).toBeInTheDocument();
+  });
+
+  test("矩阵预览的高亮告警单元格只染色背景，不给输入框文字染色", async () => {
+    const user = userEvent.setup();
+
+    const previewResponse: PreviewResponse = {
+      format: "paper-table",
+      total: 3,
+      skipped: 0,
+      warningCount: 0,
+      previewRows: [
+        {
+          rowNumber: 1,
+          providerName: "OpenAI",
+          modelName: "Model A (Preview)",
+          benchmarkName: "HLE with tools",
+          benchmarkType: "General",
+          rawValue: "50",
+          valueNum: 50,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        },
+        {
+          rowNumber: 2,
+          providerName: "OpenAI",
+          modelName: "Model A (Preview)",
+          benchmarkName: "GDPval-AA",
+          benchmarkType: "General",
+          rawValue: "1215",
+          valueNum: 1215,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        },
+        {
+          rowNumber: 3,
+          providerName: "OpenAI",
+          modelName: "Model A (Preview)",
+          benchmarkName: "AA-Omniscience v1.1 (Accuracy)",
+          benchmarkType: "General",
+          rawValue: "60",
+          valueNum: 60,
+          valueNum2: null,
+          valueNote: null,
+          source: "text:sample",
+          valid: true
+        }
+      ]
+    };
+
+    mockFetchSequence(previewResponse);
+    const props = buildProps();
+    props.benchmarks = [
+      { id: 1, benchmarkName: "HLE w/ tool", benchmarkType: "General", modalities: ["Text"] }
+    ];
+    await renderReady(<AdminConsole {...props} />);
+
+    await fillCsvText(user, "dummy");
+    await triggerPreview(user);
+
+    const matrixTable = await findMatrixPreviewTable();
+
+    const modelInput = within(matrixTable).getByDisplayValue("Model A (Preview)");
+    const modelCell = modelInput.closest("th");
+    expect(modelCell).toHaveClass("bg-warning/20");
+    expect(modelCell).not.toHaveClass("text-warning-content");
+    expect(modelInput).toHaveClass("text-base-content");
+
+    const dangerInput = within(matrixTable).getByDisplayValue("HLE with tools");
+    const dangerCell = dangerInput.closest("th");
+    expect(dangerCell).toHaveClass("bg-error/15");
+    expect(dangerCell).not.toHaveClass("text-error");
+    expect(dangerInput).toHaveClass("text-base-content");
+
+    const warnInput = within(matrixTable).getByDisplayValue("GDPval-AA");
+    const warnCell = warnInput.closest("th");
+    expect(warnCell).toHaveClass("bg-warning/15");
+    expect(warnCell).not.toHaveClass("text-warning-content");
+    expect(warnInput).toHaveClass("text-base-content");
+
+    const infoInput = within(matrixTable).getByDisplayValue("AA-Omniscience v1.1 (Accuracy)");
+    const infoCell = infoInput.closest("th");
+    expect(infoCell).toHaveClass("bg-info/15");
+    expect(infoCell).not.toHaveClass("text-info-content");
+    expect(infoInput).toHaveClass("text-base-content");
   });
 
   test("可批量把同一注释应用到所有星号数值", async () => {
