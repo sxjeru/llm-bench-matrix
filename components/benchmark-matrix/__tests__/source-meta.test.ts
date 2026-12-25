@@ -28,6 +28,8 @@ describe("source-meta", () => {
       makeRow({ providerName: "Anthropic", providerBrandColor: "#e09a0e", modelName: "Claude Opus 5", source: "text:Claude Opus 5" }),
       makeRow({ providerName: "Anthropic", providerBrandColor: "#e09a0e", modelName: "Claude Sonnet 5", source: "text:Claude Sonnet 5" }),
       makeRow({ providerName: "SoloLab", modelName: "Solo-1", source: "text:Solo-1" }),
+      makeRow({ providerName: "Others", modelName: "Misc-A", source: "text:Misc-A" }),
+      makeRow({ providerName: "Other", modelName: "Misc-B", source: "text:Misc-B" }),
       makeRow({ providerName: "AA", modelName: "Model X", source: "text:Artificial Analysis" })
     ];
     const sourceOptions = [
@@ -36,6 +38,8 @@ describe("source-meta", () => {
       { key: "text:Claude Opus 5", label: "text:Claude Opus 5" },
       { key: "text:Claude Sonnet 5", label: "text:Claude Sonnet 5" },
       { key: "text:Solo-1", label: "text:Solo-1" },
+      { key: "text:Misc-A", label: "text:Misc-A" },
+      { key: "text:Misc-B", label: "text:Misc-B" },
       { key: "text:Ghost-2", label: "text:Ghost-2" },
       { key: "text:Ghost-1", label: "text:Ghost-1" },
       { key: SOURCE_EMPTY, label: "未标注" }
@@ -52,6 +56,8 @@ describe("source-meta", () => {
     expect(byKey.get("text:Claude Opus 5")?.groupLabel).toBe("Anthropic");
     expect(byKey.get("text:Claude Opus 5")?.isNew).toBe(true);
     expect(byKey.get("text:Solo-1")?.groupKey).toBe(SOURCE_GROUP_OTHER_KEY);
+    expect(byKey.get("text:Misc-A")?.groupKey).toBe(SOURCE_GROUP_OTHER_KEY);
+    expect(byKey.get("text:Misc-B")?.groupKey).toBe(SOURCE_GROUP_OTHER_KEY);
     // 无 provider 匹配但同 family key >= 2 个的源会自动归组
     expect(byKey.get("text:Ghost-1")?.groupKey).toMatch(/^family:/);
     expect(byKey.get("text:Ghost-1")?.groupKey).toBe(byKey.get("text:Ghost-2")?.groupKey);

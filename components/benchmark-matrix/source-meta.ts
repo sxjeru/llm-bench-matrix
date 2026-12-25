@@ -63,6 +63,12 @@ export const SOURCE_GROUP_SPECIAL_KEY = "__SPECIAL__";
 export const SOURCE_GROUP_OTHER_KEY = "__OTHER__";
 export const SOURCE_GROUP_COLLAPSE_THRESHOLD = SOURCE_GROUP_AUTO_COLLAPSE_LIMIT;
 
+const OTHER_PROVIDER_NAMES = new Set(["other", "others", "其他", "其它"]);
+
+function isOtherProviderName(providerName: string): boolean {
+  return OTHER_PROVIDER_NAMES.has(providerName.trim().toLowerCase());
+}
+
 export type SourceTimeBucket = {
   key: string;
   label: string;
@@ -263,7 +269,7 @@ export function buildSourceMetaList(
       };
     }
 
-    if (item.providerName && (providerCount.get(item.providerName) ?? 0) >= 2) {
+    if (item.providerName && !isOtherProviderName(item.providerName) && (providerCount.get(item.providerName) ?? 0) >= 2) {
       return {
         ...item,
         groupKey: `provider:${item.providerName.toLowerCase()}`,
