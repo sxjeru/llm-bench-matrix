@@ -282,21 +282,28 @@ export function ScatterCanvas({
     [dataset.points, hiddenModelNames, xDomain, yDomain]
   );
 
-  const lastEmittedVisibleKeysRef = useRef<string[] | null>(null);
+  const lastEmittedRef = useRef<{
+    datasetPoints: typeof dataset.points;
+    keys: string[];
+  } | null>(null);
 
   useEffect(() => {
     if (!onVisiblePointsChange) return;
 
-    const prev = lastEmittedVisibleKeysRef.current;
+    const prev = lastEmittedRef.current;
     const isSameSet =
       prev !== null
-      && prev.length === visiblePoints.length
-      && visiblePoints.every((point, index) => point.modelName === prev[index]);
+      && prev.datasetPoints === dataset.points
+      && prev.keys.length === visiblePoints.length
+      && visiblePoints.every((point, index) => point.modelName === prev.keys[index]);
     if (isSameSet) return;
 
-    lastEmittedVisibleKeysRef.current = visiblePoints.map((point) => point.modelName);
+    lastEmittedRef.current = {
+      datasetPoints: dataset.points,
+      keys: visiblePoints.map((point) => point.modelName)
+    };
     onVisiblePointsChange(visiblePoints);
-  }, [onVisiblePointsChange, visiblePoints]);
+  }, [dataset.points, onVisiblePointsChange, visiblePoints]);
 
   const plotArea = useMemo(
     () =>

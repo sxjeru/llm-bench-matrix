@@ -1,3 +1,4 @@
+import type { SQL } from "drizzle-orm";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { bumpCacheVersions } from "@/lib/cache-versions";
 
@@ -95,8 +96,19 @@ function createDbMock(activeModels: ActiveModelRow[], existingRows: ExistingPric
     };
   });
 
-  const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined);
-  const values = vi.fn(() => ({ onConflictDoUpdate }));
+  let lastBatch: unknown = [];
+  const onConflictDoUpdate = vi.fn<
+    (config: { set?: Record<string, unknown>; setWhere?: SQL }) =>
+      Promise<undefined> & { returning: ReturnType<typeof vi.fn> }
+  >(() => {
+    const batch = (Array.isArray(lastBatch) ? lastBatch : lastBatch ? [lastBatch] : []) as Array<{ modelId: number }>;
+    const returning = vi.fn().mockResolvedValue(batch.map((row) => ({ modelId: row.modelId })));
+    return Object.assign(Promise.resolve(undefined), { returning });
+  });
+  const values = vi.fn((rows?: unknown) => {
+    lastBatch = rows ?? [];
+    return { onConflictDoUpdate };
+  });
   const insert = vi.fn(() => ({ values }));
   // 价格写入统一走事务（批量保存复用同一条路径），事务客户端直接复用同一组 insert mock
   const transaction = vi.fn(async (callback: (tx: { insert: typeof insert }) => Promise<unknown>) =>
@@ -2261,6 +2273,165 @@ describe("model pricing module", () => {
     expect(onConflictDoUpdate).toHaveBeenCalledTimes(2);
     expect(onConflictDoUpdate.mock.calls[0][0].setWhere).toBeDefined();
     expect(onConflictDoUpdate.mock.calls[1][0].setWhere).toBeDefined();
+  });
+
+  test("syncModelsDevPricing release-to-auto 守卫对空字符串 releaseDate 做精确等值比较而非 IS NULL", async () => {
+    const { PgDialect } = await import("drizzle-orm/pg-core");
+    const activeModels = [
+      {
+        id: 11,
+        modelName: "Empty Date Model",
+        sourceModelId: "empty-date-model",
+        providerName: "OpenAI",
+        providerSlug: "openai",
+        providerConfig: {}
+      }
+    ];
+    const existingRows = [
+      {
+        modelId: 11,
+        manualOverride: true,
+        inputCost: "1",
+        outputCost: "2",
+        releaseDate: "",
+        sourceProviderId: "openai",
+        sourceModelId: "empty-date-model"
+      }
+    ];
+
+    const { db, onConflictDoUpdate } = createDbMock(activeModels, existingRows);
+    mockModelsDevResponse({
+      openai: {
+        id: "openai",
+        name: "OpenAI",
+        models: {
+          "empty-date-model": {
+            id: "empty-date-model",
+            name: "Empty Date Model",
+            cost: { input: 1, output: 2 }
+          }
+        }
+      }
+    });
+
+    const pricingModule = await importPricingModule(db);
+    await pricingModule.syncModelsDevPricing();
+
+    expect(onConflictDoUpdate).toHaveBeenCalledTimes(1);
+    const query = new PgDialect().sqlToQuery(onConflictDoUpdate.mock.calls[0][0]!.setWhere!);
+    expect(query.sql).not.toMatch(/release_date"?\s+is\s+null/i);
+    expect(query.params).toContain("");
+  });
+
+  test("syncModelsDevPricing 按统一 modelId 升序写入自动与手动协调记录以避免死锁", async () => {
+    const activeModels = [
+      {
+        id: 30,
+        modelName: "Auto Late",
+        sourceModelId: "auto-late",
+        providerName: "OpenAI",
+        providerSlug: "openai",
+        providerConfig: {}
+      },
+      {
+        id: 10,
+        modelName: "Auto Early",
+        sourceModelId: "auto-early",
+        providerName: "OpenAI",
+        providerSlug: "openai",
+        providerConfig: {}
+      },
+      {
+        id: 20,
+        modelName: "Manual Middle",
+        sourceModelId: "manual-middle",
+        providerName: "OpenAI",
+        providerSlug: "openai",
+        providerConfig: {}
+      }
+    ];
+    const existingRows = [
+      { modelId: 10, manualOverride: false },
+      {
+        modelId: 20,
+        manualOverride: true,
+        inputCost: "1",
+        outputCost: "2",
+        releaseDate: null,
+        sourceProviderId: "openai",
+        sourceModelId: "manual-middle"
+      },
+      { modelId: 30, manualOverride: false }
+    ];
+
+    const { db, values } = createDbMock(activeModels, existingRows);
+    mockModelsDevResponse({
+      openai: {
+        id: "openai",
+        name: "OpenAI",
+        models: {
+          "auto-early": { id: "auto-early", name: "Auto Early", cost: { input: 1, output: 2 } },
+          "manual-middle": { id: "manual-middle", name: "Manual Middle", cost: { input: 1, output: 2 } },
+          "auto-late": { id: "auto-late", name: "Auto Late", cost: { input: 1, output: 2 } }
+        }
+      }
+    });
+
+    const pricingModule = await importPricingModule(db);
+    await pricingModule.syncModelsDevPricing();
+
+    const writtenModelIds = values.mock.calls.map(([batch]) =>
+      (batch as Array<{ modelId: number }>).map((row) => row.modelId)
+    );
+    expect(writtenModelIds).toEqual([[10], [20], [30]]);
+  });
+
+  test("syncModelsDevPricing 排除被并发守卫跳过未写入的模型变动统计", async () => {
+    const activeModels = [
+      {
+        id: 1,
+        modelName: "Skipped By Guard",
+        sourceModelId: "skipped",
+        providerName: "OpenAI",
+        providerSlug: "openai",
+        providerConfig: {}
+      },
+      {
+        id: 2,
+        modelName: "Actually Updated",
+        sourceModelId: "updated",
+        providerName: "OpenAI",
+        providerSlug: "openai",
+        providerConfig: {}
+      }
+    ];
+    const existingRows = [
+      { modelId: 1, manualOverride: false, inputCost: "1", outputCost: "2" },
+      { modelId: 2, manualOverride: false, inputCost: "1", outputCost: "2" }
+    ];
+
+    const { db, onConflictDoUpdate } = createDbMock(activeModels, existingRows);
+    onConflictDoUpdate.mockImplementationOnce(() => {
+      const returning = vi.fn().mockResolvedValue([{ modelId: 2 }]);
+      return Object.assign(Promise.resolve(undefined), { returning });
+    });
+
+    mockModelsDevResponse({
+      openai: {
+        id: "openai",
+        name: "OpenAI",
+        models: {
+          skipped: { id: "skipped", name: "Skipped By Guard", cost: { input: 9, output: 9 } },
+          updated: { id: "updated", name: "Actually Updated", cost: { input: 5, output: 5 } }
+        }
+      }
+    });
+
+    const pricingModule = await importPricingModule(db);
+    const result = await pricingModule.syncModelsDevPricing();
+
+    expect(result.changedCount).toBe(1);
+    expect(result.changedModels).toEqual(["Actually Updated"]);
   });
 });
 

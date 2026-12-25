@@ -546,6 +546,11 @@ export function ModelScatter({
           ...fromUrl
         }
       : {
+          // 重新水合时清空 URL 可省略的快照和来源，避免历史回退保留旧视图状态。
+          xSnapshot: null,
+          ySnapshot: null,
+          overlaySnapshot: null,
+          activeSource: SOURCE_ALL,
           ...(hasAxisOverride ? { showPareto: null, showTrendLine: null } : {}),
           ...fromUrl
         };
@@ -646,14 +651,14 @@ export function ModelScatter({
   useEffect(() => {
     if (!isHydrated) return;
 
+    // 本地偏好与地址栏分开：urlSyncEnabled 和 skipUrlSyncOnceRef 只管 URL 写回，
+    // keep-alive 隐藏态、内嵌复用或重新水合后仍要记住用户选的轴与开关。
+    saveScatterPreferences(viewState);
+
     if (skipUrlSyncOnceRef.current) {
       skipUrlSyncOnceRef.current = false;
       return;
     }
-
-    // 本地偏好与地址栏分开：urlSyncEnabled 只管 URL，
-    // keep-alive 隐藏态或内嵌复用时仍要记住用户选的轴与开关。
-    saveScatterPreferences(viewState);
 
     if (!urlSyncEnabled) return;
 

@@ -34,6 +34,7 @@ import {
 import {
   useMatrixColumnResize,
   useMatrixColumnWidths,
+  type ActiveColumnWidthState,
   type ColumnResizeState
 } from "./benchmark-matrix/column-width";
 import { HeatmapPanel } from "./benchmark-matrix/heatmap-panel";
@@ -283,7 +284,10 @@ export function BenchmarkMatrix({
   const [isModelSelectionLoaded, setIsModelSelectionLoaded] = useState(false);
   const [isModelOrderLoaded, setIsModelOrderLoaded] = useState(false);
   const [isColumnWidthLoaded, setIsColumnWidthLoaded] = useState(false);
-  const [activeColumnWidthMap, setActiveColumnWidthMap] = useState<Record<string, number>>({});
+  const [activeColumnWidthState, setActiveColumnWidthState] = useState<ActiveColumnWidthState>({
+    source: null,
+    map: {}
+  });
   const [resizingColumnKey, setResizingColumnKey] = useState<string | null>(null);
   const [modelOrderBySource, setModelOrderBySource] = useState<Record<string, string[]>>({});
   const [draggingModelName, setDraggingModelName] = useState<string | null>(null);
@@ -694,7 +698,7 @@ export function BenchmarkMatrix({
     columnResizeStateRef,
     headerInteractionSuppressUntilRef,
     resizingColumnKey,
-    setActiveColumnWidthMap,
+    setActiveColumnWidthState,
     setColumnWidthOverrideKeys,
     setResizingColumnKey
   });
@@ -1576,8 +1580,8 @@ export function BenchmarkMatrix({
     sourceValueMode,
     displaySourceValueDeltasInCells,
     activeSource,
-    activeColumnWidthMap,
-    setActiveColumnWidthMap,
+    activeColumnWidthState,
+    setActiveColumnWidthState,
     columnWidthBySourceRef,
     columnWidthPersistTimeoutRef,
     columnWidthOverrideKeys,

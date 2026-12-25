@@ -900,7 +900,7 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
     existing: (typeof existingRows)[number];
     kind: "release-to-auto" | "backfill-date";
   }> = [];
-  const changedModels: string[] = [];
+  const candidateChangedByModelId = new Map<number, string>();
 
   const PRICING_UPSERT_CONFLICT_SET = {
     source: sql.raw("excluded.source"),
@@ -955,13 +955,10 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
 
     if (kind === "backfill-date") {
       conditions.push(sql`(${modelPricing.releaseDate} is null or btrim(${modelPricing.releaseDate}) = '')`);
+    } else if (existing.releaseDate === null || existing.releaseDate === undefined) {
+      conditions.push(isNull(modelPricing.releaseDate));
     } else {
-      const expectedDate = normalizeText(existing.releaseDate);
-      if (expectedDate === null) {
-        conditions.push(isNull(modelPricing.releaseDate));
-      } else {
-        conditions.push(eq(modelPricing.releaseDate, expectedDate));
-      }
+      conditions.push(eq(modelPricing.releaseDate, existing.releaseDate));
     }
 
     return and(...conditions);
@@ -1007,7 +1004,7 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
   ) {
     autoPricingUpserts.push(upsert);
     if (hasPricingCostChanged(existing, upsert)) {
-      changedModels.push(model.modelName);
+      candidateChangedByModelId.set(model.id, model.modelName);
     }
   }
 
@@ -1113,7 +1110,7 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
         };
         manualReconcileUpserts.push({ upsert, existing, kind: "release-to-auto" });
         if (hasPricingCostChanged(existing, upsert)) {
-          changedModels.push(model.modelName);
+          candidateChangedByModelId.set(model.id, model.modelName);
         }
         matchedCount += 1;
         continue;
@@ -1210,35 +1207,77 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
     matchedCount += 1;
   }
 
+  const writtenModelIds = new Set<number>();
+
   if (autoPricingUpserts.length > 0 || manualReconcileUpserts.length > 0) {
     // Public snapshots include sync timestamps, even when prices do not change.
-    // Guard every conflict update so concurrent manual edits during the upstream fetch are never clobbered.
+    // Order all writes by modelId so concurrent syncs acquire row locks in a consistent order,
+    // and guard every conflict update so concurrent manual edits are never clobbered.
+    const orderedWrites: Array<
+      | { kind: "auto"; upsert: ModelPricingUpsertRow }
+      | { kind: "manual"; entry: (typeof manualReconcileUpserts)[number] }
+    > = [
+      ...autoPricingUpserts.map((upsert) => ({ kind: "auto" as const, upsert })),
+      ...manualReconcileUpserts.map((entry) => ({ kind: "manual" as const, entry }))
+    ].sort((left, right) => {
+      const leftId = left.kind === "auto" ? left.upsert.modelId : left.entry.upsert.modelId;
+      const rightId = right.kind === "auto" ? right.upsert.modelId : right.entry.upsert.modelId;
+      return leftId - rightId;
+    });
+
     await withCacheMutation(
       ["pricing"],
       async (tx) => {
-        if (autoPricingUpserts.length > 0) {
-          await tx
+        let pendingAutoBatch: ModelPricingUpsertRow[] = [];
+
+        const flushAutoBatch = async () => {
+          if (pendingAutoBatch.length === 0) return;
+          const batch = pendingAutoBatch;
+          pendingAutoBatch = [];
+          const returned = await tx
             .insert(modelPricing)
-            .values(autoPricingUpserts)
+            .values(batch)
             .onConflictDoUpdate({
               target: modelPricing.modelId,
               set: PRICING_UPSERT_CONFLICT_SET,
               setWhere: eq(modelPricing.manualOverride, false)
-            });
-        }
+            })
+            .returning({ modelId: modelPricing.modelId });
+          for (const row of returned) {
+            writtenModelIds.add(row.modelId);
+          }
+        };
 
-        for (const entry of manualReconcileUpserts) {
-          await tx
+        for (const write of orderedWrites) {
+          if (write.kind === "auto") {
+            pendingAutoBatch.push(write.upsert);
+            continue;
+          }
+          await flushAutoBatch();
+          const returned = await tx
             .insert(modelPricing)
-            .values([entry.upsert])
+            .values([write.entry.upsert])
             .onConflictDoUpdate({
               target: modelPricing.modelId,
               set: PRICING_UPSERT_CONFLICT_SET,
-              setWhere: buildManualReconcileGuard(entry.existing, entry.kind)
-            });
+              setWhere: buildManualReconcileGuard(write.entry.existing, write.entry.kind)
+            })
+            .returning({ modelId: modelPricing.modelId });
+          for (const row of returned) {
+            writtenModelIds.add(row.modelId);
+          }
         }
+
+        await flushAutoBatch();
       }
     );
+  }
+
+  const changedModels: string[] = [];
+  for (const [modelId, modelName] of candidateChangedByModelId) {
+    if (writtenModelIds.has(modelId)) {
+      changedModels.push(modelName);
+    }
   }
 
   const sourceModelCount = Array.from(sourceProviders.values()).reduce(

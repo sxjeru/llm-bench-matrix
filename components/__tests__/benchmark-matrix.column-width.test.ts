@@ -1,5 +1,8 @@
+import { act, renderHook } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, test } from "vitest";
 import {
+  BENCHMARK_COLUMN_WIDTH_KEY,
   DEFAULT_MODEL_COLUMN_BASELINE_WIDTH,
   DUAL_VALUE_QUESTION_MARK_MIN_WIDTH
 } from "../benchmark-matrix/constants";
@@ -9,7 +12,9 @@ import {
   buildModelColumnMeta,
   buildSourceMatchedGroupBoundaryByModel,
   buildSourceMatchedModelSet,
-  measureCellDisplayWidth
+  measureCellDisplayWidth,
+  useMatrixColumnWidths,
+  type ActiveColumnWidthState
 } from "../benchmark-matrix/column-width";
 import { getModelColumnWidthKey } from "../benchmark-matrix/utils";
 import { buildMatrixRows } from "../benchmark-matrix/selectors";
@@ -415,5 +420,60 @@ describe("buildSourceMatchedModelSet with compound source labels", () => {
     const boundaries = buildSourceMatchedGroupBoundaryByModel(modelColumns, matchedSet);
     expect(boundaries.firstSet.has("Claude Fable 5.1")).toBe(true);
     expect(boundaries.lastSet.has("Claude Mythos 5.1")).toBe(true);
+  });
+});
+
+describe("useMatrixColumnWidths", () => {
+  test("切换 activeSource 时不会把上一个来源的列宽映射错存进新来源", () => {
+    const columnWidthBySourceRef = {
+      current: {
+        A: { [BENCHMARK_COLUMN_WIDTH_KEY]: 200 },
+        B: { [BENCHMARK_COLUMN_WIDTH_KEY]: 300 }
+      } as Record<string, Record<string, number>>
+    };
+    const columnWidthPersistTimeoutRef = { current: null as number | null };
+
+    const { result, rerender } = renderHook(
+      ({ activeSource }: { activeSource: string }) => {
+        const [activeColumnWidthState, setActiveColumnWidthState] = useState<ActiveColumnWidthState>({
+          source: null,
+          map: {}
+        });
+        const widths = useMatrixColumnWidths({
+          modelColumns: [],
+          coveragePrunedRows: [],
+          showDuplicateRows: false,
+          displaySourceValuesInCells: false,
+          displaySourceValueDeltasInCells: false,
+          activeSource,
+          sourceValueMode: "latest",
+          activeColumnWidthState,
+          setActiveColumnWidthState,
+          columnWidthBySourceRef,
+          columnWidthPersistTimeoutRef,
+          columnWidthOverrideKeys: [],
+          isColumnWidthLoaded: true,
+          sourceTabMatchLabel: "",
+          modelProviderMap: new Map(),
+          modelProviderBrandColorMap: new Map(),
+          compareModelSet: new Set(),
+          compareBaselineModelName: null
+        });
+        return { activeColumnWidthState, ...widths };
+      },
+      { initialProps: { activeSource: "A" } }
+    );
+
+    expect(result.current.benchmarkColumnWidth).toBe(200);
+    expect(columnWidthBySourceRef.current.B?.[BENCHMARK_COLUMN_WIDTH_KEY]).toBe(300);
+
+    act(() => {
+      rerender({ activeSource: "B" });
+    });
+
+    expect(result.current.activeColumnWidthState.source).toBe("B");
+    expect(result.current.benchmarkColumnWidth).toBe(300);
+    expect(columnWidthBySourceRef.current.A?.[BENCHMARK_COLUMN_WIDTH_KEY]).toBe(200);
+    expect(columnWidthBySourceRef.current.B?.[BENCHMARK_COLUMN_WIDTH_KEY]).toBe(300);
   });
 });
