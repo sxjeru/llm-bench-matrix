@@ -1908,4 +1908,68 @@ describe("BenchmarkMatrix source tabs", () => {
     expect(within(dialog).getByRole("button", { name: "收藏 DeepSeek-V4" })).toBeInTheDocument();
   });
 
+  test("来源数量超过顶栏候选上限时首帧即显示「全部 N」，未溢出时显示「搜索」", async () => {
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    try {
+      // 超过候选上限（16）时，即使 rAF 尚未执行，也直接展示「全部 18」
+      const manySources = Array.from({ length: 18 }, (_, idx) => `text:Many-${idx + 1}`);
+      const firstRender = await renderReady(
+        <BenchmarkMatrix
+          sourceOptions={manySources}
+          rows={manySources.map((source, idx) => ({
+            providerName: `Provider-${idx}`,
+            modelName: `Model-${idx}`,
+            benchmarkName: "B1",
+            benchmarkType: "General",
+            benchTime: "2026-05-01T00:00:00.000Z",
+            valueRaw: "80",
+            valueNum: 80,
+            source
+          }))}
+        />
+      );
+
+      const manyTrigger = screen.getByRole("button", { name: "搜索或浏览全部 18 个来源" });
+      expect(manyTrigger).toHaveTextContent("全部 18");
+      firstRender.unmount();
+
+      // 数量少且未溢出时显示「搜索」
+      await renderReady(
+        <BenchmarkMatrix
+          sourceOptions={["text:Alpha", "text:Beta"]}
+          rows={[
+            {
+              providerName: "A",
+              modelName: "Alpha",
+              benchmarkName: "B1",
+              benchmarkType: "General",
+              benchTime: "2026-05-01T00:00:00.000Z",
+              valueRaw: "80",
+              valueNum: 80,
+              source: "text:Alpha"
+            },
+            {
+              providerName: "B",
+              modelName: "Beta",
+              benchmarkName: "B1",
+              benchmarkType: "General",
+              benchTime: "2026-05-02T00:00:00.000Z",
+              valueRaw: "82",
+              valueNum: 82,
+              source: "text:Beta"
+            }
+          ]}
+        />
+      );
+
+      const fewTrigger = screen.getByRole("button", { name: "搜索或浏览全部 2 个来源" });
+      expect(fewTrigger).toHaveTextContent(/^搜索$/);
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
+  });
+
 });

@@ -174,6 +174,11 @@ export function useMatrixSourceTabs({
     return activeOption ? [...baseSlice, activeOption] : baseSlice;
   }, [firstRowSourceOptions, activeSource]);
 
+  const candidateKeySet = useMemo(
+    () => new Set(quickBarCandidateOptions.map((item) => item.key)),
+    [quickBarCandidateOptions]
+  );
+
   const overflowSourceKeySet = useMemo(() => new Set(overflowSourceKeys), [overflowSourceKeys]);
 
   const visibleSourceOptions = useMemo(
@@ -182,8 +187,10 @@ export function useMatrixSourceTabs({
   );
 
   const overflowSourceOptions = useMemo(
-    () => sourceOptions.filter((source) => overflowSourceKeySet.has(source.key)),
-    [sourceOptions, overflowSourceKeySet]
+    () => sourceOptions.filter(
+      (source) => overflowSourceKeySet.has(source.key) || !candidateKeySet.has(source.key)
+    ),
+    [sourceOptions, overflowSourceKeySet, candidateKeySet]
   );
 
   const getSourceTabDisplayText = useCallback((source: SourceOption) => (
@@ -377,7 +384,8 @@ export function useMatrixSourceTabs({
       });
     };
 
-    scheduleComputeOverflowKeys();
+    // 首帧同步测宽，避免先画出「搜索」再等 rAF 补算成「全部 N」
+    computeOverflowKeys();
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
