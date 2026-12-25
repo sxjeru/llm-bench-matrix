@@ -28,9 +28,9 @@ describe("source-meta", () => {
       makeRow({ providerName: "Anthropic", providerBrandColor: "#e09a0e", modelName: "Claude Opus 5", source: "text:Claude Opus 5" }),
       makeRow({ providerName: "Anthropic", providerBrandColor: "#e09a0e", modelName: "Claude Sonnet 5", source: "text:Claude Sonnet 5" }),
       makeRow({ providerName: "SoloLab", modelName: "Solo-1", source: "text:Solo-1" }),
-      makeRow({ providerName: "Others", modelName: "Misc-A", source: "text:Misc-A" }),
-      makeRow({ providerName: "Other", modelName: "Misc-B", source: "text:Misc-B" }),
-      makeRow({ providerName: "AA", modelName: "Model X", source: "text:Artificial Analysis" })
+      makeRow({ providerName: "Others", providerBrandColor: "#ff5500", modelName: "Misc-A", source: "text:Misc-A" }),
+      makeRow({ providerName: "Other", providerBrandColor: "#00ff88", modelName: "Misc-B", source: "text:Misc-B" }),
+      makeRow({ providerName: "AA", providerBrandColor: "#123456", modelName: "Model X", source: "text:Artificial Analysis" })
     ];
     const sourceOptions = [
       { key: SOURCE_ALL, label: "All" },
@@ -67,7 +67,9 @@ describe("source-meta", () => {
     const groupsByCount = buildSourceMetaGroups(list);
     expect(groupsByCount[0]?.key).toBe(SOURCE_GROUP_SPECIAL_KEY);
     expect(groupsByCount[0]?.label).toBe("总览");
+    expect(groupsByCount[0]?.brandDotColor).toBeNull();
     expect(groupsByCount.at(-1)?.key).toBe(SOURCE_GROUP_OTHER_KEY);
+    expect(groupsByCount.at(-1)?.brandDotColor).toBeNull();
     expect(groupsByCount.find((g) => g.label === "Anthropic")?.items.map((i) => i.displayText)).toEqual([
       "Claude Opus 5",
       "Claude Sonnet 5"

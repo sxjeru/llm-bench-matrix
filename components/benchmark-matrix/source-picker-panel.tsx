@@ -78,17 +78,6 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function selectCloudLabelText(button: HTMLElement) {
-  if (typeof window === "undefined") return;
-  const label = button.querySelector(".source-tab-label-text");
-  const selection = window.getSelection();
-  if (!label || !selection || !button.isConnected) return;
-  const range = document.createRange();
-  range.selectNodeContents(label);
-  selection.removeAllRanges();
-  selection.addRange(range);
-}
-
 function renderCloudItem(
   item: SourceMeta,
   {
@@ -137,7 +126,6 @@ function renderCloudItem(
         if (hasTextSelectionInside(event.currentTarget)) return;
         onSelect(item.key);
       }}
-      onDoubleClick={(event) => selectCloudLabelText(event.currentTarget)}
     >
       {isPinned ? (
         <Star size={10} fill="currentColor" className="shrink-0 text-amber-300" aria-hidden="true" />
@@ -419,6 +407,9 @@ export function SourcePickerPanel({
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (navigableItems.length === 0) return;
       event.preventDefault();
+      if (event.target !== searchInputRef.current) {
+        searchInputRef.current?.focus({ preventScroll: true });
+      }
       const step = event.key === "ArrowDown" ? 1 : -1;
       const baseIndex = activeKeyboardIndex !== null
         ? activeKeyboardIndex
@@ -478,7 +469,11 @@ export function SourcePickerPanel({
         <button
           type="button"
           className={`flex min-w-0 flex-1 items-center gap-2 rounded py-0.5 pl-0.5 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400/80 ${
-            !item.isAll ? (showPersistentActions ? "pr-[52px]" : "pr-1 sm:group-hover:pr-[52px] sm:group-focus-within:pr-[52px]") : "pr-1"
+            !item.isAll
+              ? (showPersistentActions
+                ? "pr-[56px]"
+                : "pr-[56px] sm:pr-1 sm:group-hover:pr-[56px] sm:group-focus-within:pr-[56px]")
+              : "pr-1"
           }`}
           aria-pressed={isSelected}
           title={getSourceTitle(item.key)}

@@ -142,8 +142,8 @@ export function useMatrixSourceTabs({
   );
 
   const sourceMetaList = useMemo<SourceMeta[]>(
-    () => buildSourceMetaList(allRows, sourceOptions, sourceNewStateByKey),
-    [allRows, sourceOptions, sourceNewStateByKey]
+    () => buildSourceMetaList(effectiveAllRows, sourceOptions, sourceNewStateByKey),
+    [effectiveAllRows, sourceOptions, sourceNewStateByKey]
   );
 
   const sourceMetaByKey = useMemo(() => {
@@ -299,14 +299,17 @@ export function useMatrixSourceTabs({
         (left, right) => (firstRowOrderMap.get(left) ?? 0) - (firstRowOrderMap.get(right) ?? 0)
       );
 
+      // 与真实 tablist 的 gap-0.5 (2px) 保持一致，避免多页签时末尾被微裁
+      const TAB_GAP_PX = 2;
       const visibleKeys: string[] = [];
       let usedWidth = 0;
 
       for (const key of orderedCandidates) {
         const width = widthByKey.get(key) ?? 0;
-        if (usedWidth + width <= widthLimit || visibleKeys.length === 0) {
+        const gapWidth = visibleKeys.length > 0 ? TAB_GAP_PX : 0;
+        if (usedWidth + gapWidth + width <= widthLimit || visibleKeys.length === 0) {
           visibleKeys.push(key);
-          usedWidth += width;
+          usedWidth += gapWidth + width;
         } else {
           break;
         }
@@ -318,22 +321,24 @@ export function useMatrixSourceTabs({
         const width = widthByKey.get(key) ?? 0;
 
         if (!mandatory) {
-          if (usedWidth + width <= widthLimit) {
+          const gapWidth = visibleKeys.length > 0 ? TAB_GAP_PX : 0;
+          if (usedWidth + gapWidth + width <= widthLimit) {
             visibleKeys.push(key);
-            usedWidth += width;
+            usedWidth += gapWidth + width;
           }
           return;
         }
 
-        while (visibleKeys.length > 0 && usedWidth + width > widthLimit) {
+        while (visibleKeys.length > 0 && usedWidth + TAB_GAP_PX + width > widthLimit) {
           const removed = visibleKeys.pop();
           if (!removed) break;
-          usedWidth -= widthByKey.get(removed) ?? 0;
+          usedWidth -= (widthByKey.get(removed) ?? 0) + (visibleKeys.length > 0 ? TAB_GAP_PX : 0);
         }
 
-        if (usedWidth + width <= widthLimit || visibleKeys.length === 0) {
+        const gapWidth = visibleKeys.length > 0 ? TAB_GAP_PX : 0;
+        if (usedWidth + gapWidth + width <= widthLimit || visibleKeys.length === 0) {
           visibleKeys.push(key);
-          usedWidth += width;
+          usedWidth += gapWidth + width;
           return;
         }
 

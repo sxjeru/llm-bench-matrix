@@ -1707,10 +1707,12 @@ describe("BenchmarkMatrix source tabs", () => {
       expect(screen.getByRole("tab", { name: "Gemini 4 Argon" })).toHaveAttribute("aria-selected", "true");
     });
 
-    // 再次打开后 Esc 直接关闭
-    fireEvent.keyDown(window, { key: "/" });
-    const reopened = await screen.findByRole("dialog", { name: "选择数据源" });
-    fireEvent.keyDown(within(reopened).getByRole("searchbox", { name: "搜索数据源" }), { key: "Escape" });
+    // 再次打开后，焦点仍在触发按钮上时按 Esc 也能关闭面板
+    const trigger = screen.getByRole("button", { name: "搜索或浏览全部来源" });
+    fireEvent.click(trigger);
+    await screen.findByRole("dialog", { name: "选择数据源" });
+    trigger.focus();
+    fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "选择数据源" })).not.toBeInTheDocument();
   });
 

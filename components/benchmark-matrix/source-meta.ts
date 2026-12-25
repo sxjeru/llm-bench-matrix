@@ -382,7 +382,12 @@ export function buildSourceMetaGroups(
         items: []
       };
       groupMap.set(item.groupKey, group);
-    } else if (!group.brandDotColor && item.configuredBrandColor) {
+    } else if (
+      !group.brandDotColor
+      && !group.isPinnedGroup
+      && !group.isOtherGroup
+      && item.configuredBrandColor
+    ) {
       group.brandDotColor = item.configuredBrandColor;
     }
 

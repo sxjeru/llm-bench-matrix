@@ -12,6 +12,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
@@ -229,6 +230,19 @@ export function BenchmarkMatrixTopControls({
   const showSourcePickerTrigger = sourceOptions.length > 1;
   const sourcePickerId = "benchmark-matrix-source-picker";
 
+  const sourceOptionByKey = useMemo(() => {
+    const map = new Map<string, SourceOption>();
+    for (const option of sourceOptions) {
+      map.set(option.key, option);
+    }
+    return map;
+  }, [sourceOptions]);
+
+  const getSourceTitleByKey = useCallback((sourceKey: string) => {
+    const option = sourceOptionByKey.get(sourceKey);
+    return option ? getSourceTabTitle(option) : sourceKey;
+  }, [sourceOptionByKey, getSourceTabTitle]);
+
   const closeSourcePicker = useCallback((restoreFocus = false) => {
     setIsSourceOverflowMenuOpen(false);
     if (restoreFocus) {
@@ -238,12 +252,20 @@ export function BenchmarkMatrixTopControls({
     }
   }, [setIsSourceOverflowMenuOpen]);
 
-  // ⌘K / Ctrl+K 切换数据源选择面板；非输入态按 / 快捷打开
+  // ⌘K / Ctrl+K 切换数据源选择面板；非输入态按 / 快捷打开；面板打开时兜底响应 Esc
   useEffect(() => {
-    if (!urlSyncEnabled || !showSourcePickerTrigger) return;
+    if (!showSourcePickerTrigger) return;
 
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
+
+      if (isSourceOverflowMenuOpen && event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        closeSourcePicker(true);
+        return;
+      }
+
+      if (!urlSyncEnabled) return;
 
       const isCmdK = (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k";
       if (isCmdK) {
@@ -267,7 +289,7 @@ export function BenchmarkMatrixTopControls({
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [urlSyncEnabled, showSourcePickerTrigger, isSourceOverflowMenuOpen, setIsSourceOverflowMenuOpen]);
+  }, [urlSyncEnabled, showSourcePickerTrigger, isSourceOverflowMenuOpen, setIsSourceOverflowMenuOpen, closeSourcePicker]);
 
   const renderSourceTabLabel = (source: SourceOption) => (
     <SourceTabLabel
@@ -377,10 +399,7 @@ export function BenchmarkMatrixTopControls({
               sourceNewReferenceTime={sourceNewReferenceTime}
               onSelectSource={(sourceKey) => setSourceAndUrl(sourceKey)}
               onTogglePinnedSource={togglePinnedSource}
-              getSourceTitle={(sourceKey) => {
-                const option = sourceOptions.find((item) => item.key === sourceKey);
-                return option ? getSourceTabTitle(option) : sourceKey;
-              }}
+              getSourceTitle={getSourceTitleByKey}
             />
           ) : null}
 
@@ -389,7 +408,7 @@ export function BenchmarkMatrixTopControls({
             aria-hidden="true"
             className="pointer-events-none absolute -left-[9999px] top-0 opacity-0"
           >
-            <div className="tabs tabs-boxed whitespace-nowrap rounded-2xl border border-white/10 p-1">
+            <div className="tabs tabs-boxed flex flex-nowrap items-center gap-0.5 whitespace-nowrap rounded-2xl border border-white/10 p-1">
               {quickBarCandidateOptions.map((source) => (
                 <button
                   key={`measure-${source.key}`}
