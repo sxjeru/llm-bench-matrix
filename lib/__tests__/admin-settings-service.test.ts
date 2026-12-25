@@ -42,4 +42,15 @@ describe("settings mutation composition", () => {
     await expect(updateAdminSetting({ key: "cache_version:dashboard", valueJson: "0" })).rejects.toThrow("系统管理");
     expect(db.transaction).not.toHaveBeenCalled();
   });
+  test("sensitive, prototype, and unknown settings cannot be overwritten", async () => {
+    for (const key of ["admin_password_hash", "admin_sessions", "admin_login_guard", "__proto__", "constructor", "arbitrary_key"]) {
+      await expect(updateAdminSetting({ key, valueJson: {} })).rejects.toThrow("不允许通过此接口修改");
+    }
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+  test("rejects malformed values for editable settings", async () => {
+    await expect(updateAdminSetting({ key: "export_footnote_text", valueJson: { align: "justify", text: "x" } })).rejects.toThrow("脚注配置格式不正确");
+    await expect(updateAdminSetting({ key: "model_dedupe_rule", valueJson: { lowercase: "yes" } })).rejects.toThrow("模型重复识别规则格式不正确");
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
 });

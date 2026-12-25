@@ -894,8 +894,78 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
   let matchedCount = 0;
   let unmatchedCount = 0;
   let skippedManualCount = 0;
-  const pricingUpserts: ModelPricingUpsertRow[] = [];
+  const autoPricingUpserts: ModelPricingUpsertRow[] = [];
+  const manualReconcileUpserts: Array<{
+    upsert: ModelPricingUpsertRow;
+    existing: (typeof existingRows)[number];
+    kind: "release-to-auto" | "backfill-date";
+  }> = [];
   const changedModels: string[] = [];
+
+  const PRICING_UPSERT_CONFLICT_SET = {
+    source: sql.raw("excluded.source"),
+    sourceProviderId: sql.raw("excluded.source_provider_id"),
+    sourceProviderName: sql.raw("excluded.source_provider_name"),
+    sourceModelId: sql.raw("excluded.source_model_id"),
+    sourceModelName: sql.raw("excluded.source_model_name"),
+    releaseDate: sql.raw("excluded.release_date"),
+    inputCost: sql.raw("excluded.input_cost"),
+    outputCost: sql.raw("excluded.output_cost"),
+    reasoningCost: sql.raw("excluded.reasoning_cost"),
+    cacheReadCost: sql.raw("excluded.cache_read_cost"),
+    cacheWriteCost: sql.raw("excluded.cache_write_cost"),
+    inputAudioCost: sql.raw("excluded.input_audio_cost"),
+    outputAudioCost: sql.raw("excluded.output_audio_cost"),
+    currency: sql.raw("excluded.currency"),
+    unit: sql.raw("excluded.unit"),
+    matchConfidence: sql.raw("excluded.match_confidence"),
+    matchStatus: sql.raw("excluded.match_status"),
+    manualOverride: sql.raw("excluded.manual_override"),
+    rawJson: sql.raw("excluded.raw_json"),
+    note: sql.raw("excluded.note"),
+    lastSyncedAt: sql.raw("excluded.last_synced_at"),
+    updatedAt: sql.raw("excluded.updated_at")
+  };
+
+  const PRICING_COST_COLUMN_MAP = {
+    inputCost: modelPricing.inputCost,
+    outputCost: modelPricing.outputCost,
+    reasoningCost: modelPricing.reasoningCost,
+    cacheReadCost: modelPricing.cacheReadCost,
+    cacheWriteCost: modelPricing.cacheWriteCost,
+    inputAudioCost: modelPricing.inputAudioCost,
+    outputAudioCost: modelPricing.outputAudioCost
+  } as const;
+
+  function buildManualReconcileGuard(
+    existing: (typeof existingRows)[number],
+    kind: "release-to-auto" | "backfill-date"
+  ) {
+    const conditions = [eq(modelPricing.manualOverride, true)];
+
+    for (const field of PRICING_COST_DB_FIELDS) {
+      const column = PRICING_COST_COLUMN_MAP[field];
+      const expected = normalizePricingCostForCompare(existing[field]);
+      if (expected === null) {
+        conditions.push(isNull(column));
+      } else {
+        conditions.push(sql`${column} = ${expected}::numeric`);
+      }
+    }
+
+    if (kind === "backfill-date") {
+      conditions.push(sql`(${modelPricing.releaseDate} is null or btrim(${modelPricing.releaseDate}) = '')`);
+    } else {
+      const expectedDate = normalizeText(existing.releaseDate);
+      if (expectedDate === null) {
+        conditions.push(isNull(modelPricing.releaseDate));
+      } else {
+        conditions.push(eq(modelPricing.releaseDate, expectedDate));
+      }
+    }
+
+    return and(...conditions);
+  }
 
   function createClearedPricingUpsert(
     modelId: number,
@@ -935,7 +1005,7 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
     existing: (typeof existingRows)[number] | undefined,
     upsert: ModelPricingUpsertRow
   ) {
-    pricingUpserts.push(upsert);
+    autoPricingUpserts.push(upsert);
     if (hasPricingCostChanged(existing, upsert)) {
       changedModels.push(model.modelName);
     }
@@ -1016,7 +1086,7 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
 
       if (isPriceEqual && !hasCustomDate) {
         const sourceModelName = match.model.name ?? match.model.id ?? match.modelKey;
-        trackPricingUpsert(model, existing, {
+        const upsert: ModelPricingUpsertRow = {
           modelId: model.id,
           source: MODELS_DEV_SOURCE,
           sourceProviderId: match.provider.id,
@@ -1040,7 +1110,11 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
           note: match.reason,
           lastSyncedAt: syncedAt,
           updatedAt: syncedAt
-        });
+        };
+        manualReconcileUpserts.push({ upsert, existing, kind: "release-to-auto" });
+        if (hasPricingCostChanged(existing, upsert)) {
+          changedModels.push(model.modelName);
+        }
         matchedCount += 1;
         continue;
       }
@@ -1050,30 +1124,34 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
 
       if (isDateEmpty && upstreamReleaseDate) {
         const sourceModelName = match.model.name ?? match.model.id ?? match.modelKey;
-        pricingUpserts.push({
-          modelId: model.id,
-          source: existing.source ?? MODELS_DEV_SOURCE,
-          sourceProviderId: existing.sourceProviderId ?? match.provider.id,
-          sourceProviderName: existing.sourceProviderName ?? match.provider.name,
-          sourceModelId: existing.sourceModelId ?? (match.model.id ?? match.modelKey),
-          sourceModelName: existing.sourceModelName ?? sourceModelName,
-          releaseDate: upstreamReleaseDate,
-          inputCost: existing.inputCost !== undefined && existing.inputCost !== null ? String(existing.inputCost) : null,
-          outputCost: existing.outputCost !== undefined && existing.outputCost !== null ? String(existing.outputCost) : null,
-          reasoningCost: existing.reasoningCost !== undefined && existing.reasoningCost !== null ? String(existing.reasoningCost) : null,
-          cacheReadCost: existing.cacheReadCost !== undefined && existing.cacheReadCost !== null ? String(existing.cacheReadCost) : null,
-          cacheWriteCost: existing.cacheWriteCost !== undefined && existing.cacheWriteCost !== null ? String(existing.cacheWriteCost) : null,
-          inputAudioCost: existing.inputAudioCost !== undefined && existing.inputAudioCost !== null ? String(existing.inputAudioCost) : null,
-          outputAudioCost: existing.outputAudioCost !== undefined && existing.outputAudioCost !== null ? String(existing.outputAudioCost) : null,
-          currency: existing.currency ?? "USD",
-          unit: existing.unit ?? "per_1m_tokens",
-          matchConfidence: existing.matchConfidence ?? confidence,
-          matchStatus: (existing.matchStatus as ModelPricingRow["matchStatus"]) ?? "manual",
-          manualOverride: true,
-          rawJson: match.model,
-          note: existing.note,
-          lastSyncedAt: syncedAt,
-          updatedAt: syncedAt
+        manualReconcileUpserts.push({
+          existing,
+          kind: "backfill-date",
+          upsert: {
+            modelId: model.id,
+            source: existing.source ?? MODELS_DEV_SOURCE,
+            sourceProviderId: existing.sourceProviderId ?? match.provider.id,
+            sourceProviderName: existing.sourceProviderName ?? match.provider.name,
+            sourceModelId: existing.sourceModelId ?? (match.model.id ?? match.modelKey),
+            sourceModelName: existing.sourceModelName ?? sourceModelName,
+            releaseDate: upstreamReleaseDate,
+            inputCost: existing.inputCost !== undefined && existing.inputCost !== null ? String(existing.inputCost) : null,
+            outputCost: existing.outputCost !== undefined && existing.outputCost !== null ? String(existing.outputCost) : null,
+            reasoningCost: existing.reasoningCost !== undefined && existing.reasoningCost !== null ? String(existing.reasoningCost) : null,
+            cacheReadCost: existing.cacheReadCost !== undefined && existing.cacheReadCost !== null ? String(existing.cacheReadCost) : null,
+            cacheWriteCost: existing.cacheWriteCost !== undefined && existing.cacheWriteCost !== null ? String(existing.cacheWriteCost) : null,
+            inputAudioCost: existing.inputAudioCost !== undefined && existing.inputAudioCost !== null ? String(existing.inputAudioCost) : null,
+            outputAudioCost: existing.outputAudioCost !== undefined && existing.outputAudioCost !== null ? String(existing.outputAudioCost) : null,
+            currency: existing.currency ?? "USD",
+            unit: existing.unit ?? "per_1m_tokens",
+            matchConfidence: existing.matchConfidence ?? confidence,
+            matchStatus: (existing.matchStatus as ModelPricingRow["matchStatus"]) ?? "manual",
+            manualOverride: true,
+            rawJson: match.model,
+            note: existing.note,
+            lastSyncedAt: syncedAt,
+            updatedAt: syncedAt
+          }
         });
       }
 
@@ -1132,41 +1210,33 @@ export async function syncModelsDevPricing(): Promise<ModelPricingSyncResult> {
     matchedCount += 1;
   }
 
-  if (pricingUpserts.length > 0) {
+  if (autoPricingUpserts.length > 0 || manualReconcileUpserts.length > 0) {
     // Public snapshots include sync timestamps, even when prices do not change.
+    // Guard every conflict update so concurrent manual edits during the upstream fetch are never clobbered.
     await withCacheMutation(
       ["pricing"],
       async (tx) => {
-        await tx
-          .insert(modelPricing)
-          .values(pricingUpserts)
-          .onConflictDoUpdate({
-            target: modelPricing.modelId,
-            set: {
-              source: sql.raw("excluded.source"),
-              sourceProviderId: sql.raw("excluded.source_provider_id"),
-              sourceProviderName: sql.raw("excluded.source_provider_name"),
-              sourceModelId: sql.raw("excluded.source_model_id"),
-              sourceModelName: sql.raw("excluded.source_model_name"),
-              releaseDate: sql.raw("excluded.release_date"),
-              inputCost: sql.raw("excluded.input_cost"),
-              outputCost: sql.raw("excluded.output_cost"),
-              reasoningCost: sql.raw("excluded.reasoning_cost"),
-              cacheReadCost: sql.raw("excluded.cache_read_cost"),
-              cacheWriteCost: sql.raw("excluded.cache_write_cost"),
-              inputAudioCost: sql.raw("excluded.input_audio_cost"),
-              outputAudioCost: sql.raw("excluded.output_audio_cost"),
-              currency: sql.raw("excluded.currency"),
-              unit: sql.raw("excluded.unit"),
-              matchConfidence: sql.raw("excluded.match_confidence"),
-              matchStatus: sql.raw("excluded.match_status"),
-              manualOverride: sql.raw("excluded.manual_override"),
-              rawJson: sql.raw("excluded.raw_json"),
-              note: sql.raw("excluded.note"),
-              lastSyncedAt: sql.raw("excluded.last_synced_at"),
-              updatedAt: sql.raw("excluded.updated_at")
-            }
-          });
+        if (autoPricingUpserts.length > 0) {
+          await tx
+            .insert(modelPricing)
+            .values(autoPricingUpserts)
+            .onConflictDoUpdate({
+              target: modelPricing.modelId,
+              set: PRICING_UPSERT_CONFLICT_SET,
+              setWhere: eq(modelPricing.manualOverride, false)
+            });
+        }
+
+        for (const entry of manualReconcileUpserts) {
+          await tx
+            .insert(modelPricing)
+            .values([entry.upsert])
+            .onConflictDoUpdate({
+              target: modelPricing.modelId,
+              set: PRICING_UPSERT_CONFLICT_SET,
+              setWhere: buildManualReconcileGuard(entry.existing, entry.kind)
+            });
+        }
       }
     );
   }

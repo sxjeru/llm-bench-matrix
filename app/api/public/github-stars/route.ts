@@ -2,25 +2,15 @@ import { NextResponse } from "next/server";
 import { logApiEvent, withApiLogging } from "@/lib/api-logging";
 import { createWarningThrottle } from "@/lib/log-throttle";
 import { fetchGithubStarCount } from "@/lib/github-stars";
+import {
+  getLastKnownStarCount,
+  GITHUB_STARS_CACHE_HEADERS,
+  setLastKnownStarCount
+} from "./helpers";
 
 export const dynamic = "force-dynamic";
 
-let lastKnownStarCount: number | null = null;
 const shouldLogFallbackWarning = createWarningThrottle();
-
-export const GITHUB_STARS_CACHE_HEADERS = {
-  "Cache-Control": "public, max-age=300, stale-while-revalidate=86400",
-  "CDN-Cache-Control": "public, s-maxage=1800",
-  "Vercel-CDN-Cache-Control": "public, s-maxage=1800, stale-while-revalidate=86400"
-};
-
-export function _resetLastKnownStarCountForTest(): void {
-  lastKnownStarCount = null;
-}
-
-export function _setLastKnownStarCountForTest(count: number | null): void {
-  lastKnownStarCount = count;
-}
 
 export function GET(request: Request) {
   return withApiLogging(request, "api.public.github_stars", () => handleGithubStarsRequest(request));
@@ -30,7 +20,7 @@ async function handleGithubStarsRequest(request: Request) {
   const count = await fetchGithubStarCount(request.signal);
 
   if (count !== null) {
-    lastKnownStarCount = count;
+    setLastKnownStarCount(count);
     return NextResponse.json(
       { count, stargazers_count: count },
       { headers: GITHUB_STARS_CACHE_HEADERS }
@@ -38,6 +28,7 @@ async function handleGithubStarsRequest(request: Request) {
   }
 
   // Graceful fallback to last known star count if GitHub rate limits or fails
+  const lastKnownStarCount = getLastKnownStarCount();
   const fallbackSource = lastKnownStarCount !== null ? "last_known" : "empty";
   if (shouldLogFallbackWarning("api.public.github_stars.upstream_fallback", fallbackSource)) {
     logApiEvent(request, "warn", "api.public.github_stars.upstream_fallback", {
@@ -62,4 +53,3 @@ async function handleGithubStarsRequest(request: Request) {
     }
   );
 }
-

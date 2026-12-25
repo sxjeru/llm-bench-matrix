@@ -2,27 +2,16 @@ import { NextResponse } from "next/server";
 import { logApiEvent, withApiLogging } from "@/lib/api-logging";
 import { createWarningThrottle } from "@/lib/log-throttle";
 import { fetchUmamiActiveVisitors, getUmamiActiveConfig } from "@/lib/umami-active-server";
+import {
+  ACTIVE_VISITORS_CACHE_HEADERS,
+  DISABLED_CACHE_HEADERS,
+  getLastKnownActiveCount,
+  setLastKnownActiveCount
+} from "./helpers";
 
 export const dynamic = "force-dynamic";
 
-let lastKnownActiveCount: number | null = null;
 const shouldLogFallbackWarning = createWarningThrottle();
-
-export const ACTIVE_VISITORS_CACHE_HEADERS = {
-  "Cache-Control": "public, max-age=30, stale-while-revalidate=60",
-  "CDN-Cache-Control": "public, s-maxage=30",
-  "Vercel-CDN-Cache-Control": "public, s-maxage=30, stale-while-revalidate=60"
-};
-
-export const DISABLED_CACHE_HEADERS = {
-  "Cache-Control": "public, max-age=300, stale-while-revalidate=86400",
-  "CDN-Cache-Control": "public, s-maxage=300",
-  "Vercel-CDN-Cache-Control": "public, s-maxage=300, stale-while-revalidate=86400"
-};
-
-export function _resetLastKnownActiveCountForTest(): void {
-  lastKnownActiveCount = null;
-}
 
 export function GET(request: Request) {
   return withApiLogging(request, "api.public.active_visitors", () => handleActiveVisitorsRequest(request));
@@ -40,7 +29,7 @@ async function handleActiveVisitorsRequest(request: Request) {
   const count = await fetchUmamiActiveVisitors(request.signal);
 
   if (count !== null) {
-    lastKnownActiveCount = count;
+    setLastKnownActiveCount(count);
     return NextResponse.json(
       { active: count, enabled: true },
       { headers: ACTIVE_VISITORS_CACHE_HEADERS }
@@ -48,6 +37,7 @@ async function handleActiveVisitorsRequest(request: Request) {
   }
 
   // Graceful fallback to last known count if transient failure
+  const lastKnownActiveCount = getLastKnownActiveCount();
   const fallbackSource = lastKnownActiveCount !== null ? "last_known" : "empty";
   if (shouldLogFallbackWarning("api.public.active_visitors.upstream_fallback", fallbackSource)) {
     logApiEvent(request, "warn", "api.public.active_visitors.upstream_fallback", {

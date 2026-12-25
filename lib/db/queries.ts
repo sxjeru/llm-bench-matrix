@@ -1,5 +1,6 @@
 import { and, count, countDistinct, desc, eq, inArray, isNotNull, isNull, lte, not, or, sql } from "drizzle-orm";
 import { unionAll } from "drizzle-orm/pg-core";
+import { isUnsafeSettingKey } from "@/lib/admin-constants";
 import { db } from "@/lib/db/client";
 import { benchmarkSourceMeta, benchmarkValues, benchmarks, models, providers, settings } from "@/lib/db/schema";
 import { normalizeProviderConfig } from "@/lib/provider-config";
@@ -679,13 +680,39 @@ export async function getModelParamsRows(forceVersion?: string): Promise<ModelPa
   );
 }
 
+function rowsToSettingsRecord(rows: Array<{ key: string; valueJson: unknown }>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+
+  for (const row of rows) {
+    if (isUnsafeSettingKey(row.key)) continue;
+    Object.defineProperty(result, row.key, {
+      value: row.valueJson,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
+  }
+
+  return result;
+}
+
 export async function getSettings(executor: Pick<typeof db, "select"> = db) {
   const rows = await executor.select().from(settings);
+  return rowsToSettingsRecord(rows);
+}
 
-  return rows.reduce<Record<string, unknown>>((acc, row) => {
-    acc[row.key] = row.valueJson;
-    return acc;
-  }, {});
+export async function getSettingsByKeys(
+  keys: readonly string[],
+  executor: Pick<typeof db, "select"> = db
+) {
+  const safeKeys = keys.filter((key) => !isUnsafeSettingKey(key));
+  if (safeKeys.length === 0) return {};
+
+  const rows = await executor
+    .select()
+    .from(settings)
+    .where(inArray(settings.key, safeKeys));
+  return rowsToSettingsRecord(rows);
 }
 
 export type MergedEntityRecord = {

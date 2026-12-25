@@ -2201,5 +2201,66 @@ describe("model pricing module", () => {
     expect(result.skippedManualCount).toBe(1);
     expect(result.matchedCount).toBe(0);
   });
+
+  test("syncModelsDevPricing 为自动覆盖与手动协调写入都附带 setWhere 并发守卫", async () => {
+    const activeModels = [
+      {
+        id: 1,
+        modelName: "Model Auto",
+        sourceModelId: "model-auto",
+        providerName: "OpenAI",
+        providerSlug: "openai",
+        providerConfig: {}
+      },
+      {
+        id: 2,
+        modelName: "Model Manual",
+        sourceModelId: "model-manual",
+        providerName: "OpenAI",
+        providerSlug: "openai",
+        providerConfig: {}
+      }
+    ];
+    const existingRows = [
+      { modelId: 1, manualOverride: false },
+      {
+        modelId: 2,
+        manualOverride: true,
+        inputCost: "25",
+        outputCost: "50",
+        releaseDate: null,
+        sourceProviderId: "openai",
+        sourceModelId: "model-manual"
+      }
+    ];
+
+    const { db, onConflictDoUpdate } = createDbMock(activeModels, existingRows);
+    mockModelsDevResponse({
+      openai: {
+        id: "openai",
+        name: "OpenAI",
+        models: {
+          "model-auto": {
+            id: "model-auto",
+            name: "Model Auto",
+            cost: { input: 1, output: 2 }
+          },
+          "model-manual": {
+            id: "model-manual",
+            name: "Model Manual",
+            release_date: "2026-01-15",
+            cost: { input: 30, output: 60 }
+          }
+        }
+      }
+    });
+
+    const pricingModule = await importPricingModule(db);
+    await pricingModule.syncModelsDevPricing();
+
+    expect(onConflictDoUpdate).toHaveBeenCalledTimes(2);
+    expect(onConflictDoUpdate.mock.calls[0][0].setWhere).toBeDefined();
+    expect(onConflictDoUpdate.mock.calls[1][0].setWhere).toBeDefined();
+  });
 });
 

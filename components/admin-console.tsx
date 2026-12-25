@@ -329,9 +329,6 @@ export function AdminConsole({
   const renameListViewportRef = useRef<HTMLDivElement | null>(null);
   const renameSubmitResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [settingKey, setSettingKey] = useState("");
-  const [settingValue, setSettingValue] = useState("{}");
-  const [settingNote, setSettingNote] = useState("");
   const [isRefreshingCaches, setIsRefreshingCaches] = useState(false);
   const [deleteModelInput, setDeleteModelInput] = useState("");
   const [deleteBenchmarkInput, setDeleteBenchmarkInput] = useState("");
@@ -370,10 +367,6 @@ export function AdminConsole({
     () => countDirtyParamsDrafts(modelParamsRows, paramsDrafts),
     [modelParamsRows, paramsDrafts]
   );
-
-  const sortedSettings = useMemo(() => {
-    return Object.entries(initialSettings).sort(([a], [b]) => a.localeCompare(b));
-  }, [initialSettings]);
 
   const {
     benchmarkById,
@@ -2898,26 +2891,6 @@ export function AdminConsole({
     }
   }
 
-  async function onSaveSetting(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    try {
-      const valueJson = JSON.parse(settingValue);
-      await postJson("/api/admin/settings", {
-        key: settingKey,
-        valueJson,
-        note: settingNote || undefined,
-        updatedBy: "admin"
-      });
-      notifySuccess("设置项已保存。刷新页面可看到最新 settings。");
-    } catch (error) {
-      if (error instanceof SyntaxError) {
-        notifyError("setting value 必须是合法 JSON");
-        return;
-      }
-      notifyError(error instanceof Error ? error.message : "设置项保存失败");
-    }
-  }
-
   function onClearDatabase() {
     setClearDatabaseConfirmOpen(true);
   }
@@ -3860,17 +3833,10 @@ export function AdminConsole({
             setDeleteSourceInput={setDeleteSourceInput}
             deleteSourceOptions={deleteSourceOptions}
             onDeleteSourceData={onDeleteSourceData}
-            settingKey={settingKey}
-            setSettingKey={setSettingKey}
-            settingValue={settingValue}
-            setSettingValue={setSettingValue}
-            settingNote={settingNote}
-            setSettingNote={setSettingNote}
-            onSaveSetting={onSaveSetting}
             onRefreshCaches={onRefreshCaches}
             isRefreshingCaches={isRefreshingCaches}
             onClearDatabase={onClearDatabase}
-            sortedSettings={sortedSettings}
+            initialExportFootnote={initialSettings.export_footnote_text}
             notifySuccess={notifySuccess}
             notifyError={notifyError}
           />

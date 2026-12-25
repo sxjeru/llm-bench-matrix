@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { GET } from "@/app/api/public/active-visitors/route";
 import {
   ACTIVE_VISITORS_CACHE_HEADERS,
   DISABLED_CACHE_HEADERS,
-  GET,
   _resetLastKnownActiveCountForTest
-} from "@/app/api/public/active-visitors/route";
+} from "@/app/api/public/active-visitors/helpers";
 import * as umamiActiveModule from "@/lib/umami-active-server";
 
 vi.mock("@/lib/umami-active-server", async (importOriginal) => {

@@ -13,9 +13,9 @@
 const CURRENCY_SYMBOL_CLASS = "[$¥€£]";
 const MAGNITUDE_SUFFIX_PATTERN = "[kKMBT](?![A-Za-z])";
 
-/** 供各处正则复用的「数值 token」片段：可选货币符号 + 数字 + 可选量级后缀 */
+/** 供各处正则复用的「数值 token」片段：支持可选符号与货币符号（`-$1.5M`、`$-1.5M`）+ 数字 + 可选量级后缀 */
 export const SCALED_NUMBER_TOKEN_SOURCE =
-  `(?:${CURRENCY_SYMBOL_CLASS}\\s*)?[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:${MAGNITUDE_SUFFIX_PATTERN})?`;
+  `(?:[+-]\\s*${CURRENCY_SYMBOL_CLASS}\\s*|${CURRENCY_SYMBOL_CLASS}\\s*[+-]?|[+-])?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:${MAGNITUDE_SUFFIX_PATTERN})?`;
 
 const MAGNITUDE_MULTIPLIERS: Record<string, number> = {
   k: 1e3,
@@ -26,7 +26,7 @@ const MAGNITUDE_MULTIPLIERS: Record<string, number> = {
 };
 
 const STRICT_SCALED_AMOUNT_REGEX = new RegExp(
-  `^\\s*(?:(${CURRENCY_SYMBOL_CLASS})\\s*)?([+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)([kKMBT])?\\s*$`
+  `^\\s*(?:([+-])\\s*(${CURRENCY_SYMBOL_CLASS})\\s*|(${CURRENCY_SYMBOL_CLASS})\\s*([+-]?)|([+-]))?((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)([kKMBT])?\\s*$`
 );
 
 const LEADING_SCALED_TOKEN_REGEX = new RegExp(`^\\s*(${SCALED_NUMBER_TOKEN_SOURCE})`);
@@ -61,7 +61,10 @@ export function parseScaledAmount(rawInput: string): ParsedScaledAmount | null {
   const match = rawInput.match(STRICT_SCALED_AMOUNT_REGEX);
   if (!match) return null;
 
-  const [, symbol, mantissaText, magnitude] = match;
+  const [, signBefore, symbolAfterSign, symbolBeforeSign, signAfter, signOnly, digits, magnitude] = match;
+  const sign = signBefore ?? signAfter ?? signOnly ?? "";
+  const symbol = symbolAfterSign ?? symbolBeforeSign ?? null;
+  const mantissaText = `${sign}${digits}`;
   const mantissa = Number.parseFloat(mantissaText.replace(/,/g, ""));
   if (!Number.isFinite(mantissa)) return null;
 
@@ -72,7 +75,7 @@ export function parseScaledAmount(rawInput: string): ParsedScaledAmount | null {
     mantissaText,
     fractionDigits: readFractionDigits(mantissaText),
     magnitude: magnitude ?? null,
-    symbol: symbol ?? null
+    symbol
   };
 }
 

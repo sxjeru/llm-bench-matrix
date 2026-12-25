@@ -126,4 +126,35 @@ describe("parseNumericTokenAmount", () => {
     expect(hasMagnitudeSuffix("#3.4")).toBe(false);
     expect(parseNumericTokenAmount("none")).toBeNull();
   });
+
+  test("支持符号在货币前的负/正量级数值并拒绝双符号", () => {
+    expect(parseScaledAmount("-$1.5M")).toMatchObject({
+      amount: -1_500_000,
+      mantissaText: "-1.5",
+      magnitude: "M",
+      symbol: "$"
+    });
+    expect(parseScaledAmount("- $100K")?.amount).toBeCloseTo(-100_000);
+    expect(parseScaledAmount("+$2B")?.amount).toBeCloseTo(2_000_000_000);
+    expect(parseScaledAmount("$-1.5M")?.amount).toBeCloseTo(-1_500_000);
+    expect(parseScaledAmount("--$1.5M")).toBeNull();
+    expect(parseScaledAmount("-$ -1.5M")).toBeNull();
+
+    expect(parseNumericTokenAmount("-$1.5M")).toBeCloseTo(-1_500_000);
+    expect(parseNumericTokenAmount("-$1.5M*")).toBeCloseTo(-1_500_000);
+    expect(hasMagnitudeSuffix("-$1.5M")).toBe(true);
+    expect(hasMagnitudeSuffix("-$100K")).toBe(true);
+    expect(parseBenchmarkValue("-$1.5M")).toMatchObject({
+      valueRaw: "-$1.5M",
+      valueNum: -1_500_000,
+      valueNum2: null,
+      valueNote: null
+    });
+    expect(parseBenchmarkValue("-$1.03825M / +$687.25k")).toMatchObject({
+      valueRaw: "-$1.03825M / +$687.25k",
+      valueNum: -1_038_250,
+      valueNum2: 687_250,
+      valueNote: null
+    });
+  });
 });

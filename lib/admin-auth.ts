@@ -8,6 +8,7 @@ import {
 } from "@/lib/admin-constants";
 import { db } from "@/lib/db/client";
 import { settings } from "@/lib/db/schema";
+import { getRateLimitKey } from "@/lib/rate-limit";
 
 const LOGIN_GUARD_KEY = "admin_login_guard";
 const ADMIN_SESSIONS_KEY = "admin_sessions";
@@ -369,11 +370,30 @@ function parseLoginGuard(valueJson: unknown): LoginGuardMap {
   return guard;
 }
 
-function pruneLoginGuard(guard: LoginGuardMap): LoginGuardMap {
-  const entries = Object.entries(guard);
-  if (entries.length <= LOGIN_GUARD_MAX_CLIENTS) return guard;
+const LOGIN_GUARD_RETENTION_MS = 24 * 60 * 60 * 1000;
 
-  const sorted = entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+function getLoginGuardPriority(entry: LoginGuardEntry, now: number): number {
+  if (entry.ipBlockedUntil && entry.ipBlockedUntil <= now) return 0;
+  if (entry.ipBlockedUntil && entry.ipBlockedUntil > now) return 3;
+  if (entry.lockedUntil && entry.lockedUntil > now) return 2;
+  if (entry.fails > 0) return 1;
+  if (entry.lockCount > 0 && now - entry.updatedAt < LOGIN_GUARD_RETENTION_MS) return 1;
+  return 0;
+}
+
+function pruneLoginGuard(guard: LoginGuardMap, now = Date.now()): LoginGuardMap {
+  // 先丢弃既无活跃锁定也无待计数失败的过期条目
+  const activeEntries = Object.entries(guard).filter(([, entry]) => getLoginGuardPriority(entry, now) > 0);
+  if (activeEntries.length <= LOGIN_GUARD_MAX_CLIENTS) {
+    return Object.fromEntries(activeEntries);
+  }
+
+  // 优先保留已封禁/已锁定条目，避免大量单次失败的伪造 IP 淘汰活跃锁定状态
+  const sorted = activeEntries.sort((a, b) => {
+    const priorityDiff = getLoginGuardPriority(b[1], now) - getLoginGuardPriority(a[1], now);
+    if (priorityDiff !== 0) return priorityDiff;
+    return b[1].updatedAt - a[1].updatedAt;
+  });
   return Object.fromEntries(sorted.slice(0, LOGIN_GUARD_MAX_CLIENTS));
 }
 
@@ -516,13 +536,7 @@ export async function invalidateAllAdminSessions() {
 // ---------------------------------------------------------------------------
 
 export function getLoginClientKey(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for") || "";
-  const realIp = request.headers.get("x-real-ip") || "";
-
-  const forwardedIp = forwarded.split(",")[0]?.trim();
-  const raw = forwardedIp || realIp || "global";
-
-  return raw.slice(0, 128);
+  return getRateLimitKey(request);
 }
 
 export async function checkLoginAllowed(clientKey: string): Promise<{
@@ -558,7 +572,7 @@ export async function checkLoginAllowed(clientKey: string): Promise<{
       if (entry.ipBlockedUntil && now >= entry.ipBlockedUntil) {
         delete guard[clientKey];
         return {
-          nextJson: pruneLoginGuard(guard),
+          nextJson: pruneLoginGuard(guard, now),
           shouldWrite: true,
           result: { allowed: true, ipBlocked: false }
         };
@@ -582,7 +596,7 @@ export async function checkLoginAllowed(clientKey: string): Promise<{
         entry.updatedAt = now;
         guard[clientKey] = entry;
         return {
-          nextJson: pruneLoginGuard(guard),
+          nextJson: pruneLoginGuard(guard, now),
           shouldWrite: true,
           result: { allowed: true, ipBlocked: false }
         };
@@ -630,7 +644,7 @@ export async function registerLoginFailure(clientKey: string): Promise<{
       }
 
       guard[clientKey] = entry;
-      const pruned = pruneLoginGuard(guard);
+      const pruned = pruneLoginGuard(guard, now);
 
       const locked = Boolean(entry.lockedUntil && now < entry.lockedUntil);
       const ipBlocked = Boolean(entry.ipBlockedUntil && now < entry.ipBlockedUntil);
@@ -660,7 +674,7 @@ export async function resetLoginFailures(clientKey: string) {
         return { nextJson: guard, shouldWrite: false, result: undefined };
       }
       delete guard[clientKey];
-      return { nextJson: pruneLoginGuard(guard), shouldWrite: true, result: undefined };
+      return { nextJson: pruneLoginGuard(guard, Date.now()), shouldWrite: true, result: undefined };
     },
     { note: "Admin login guard state", updatedBy: "admin-system" }
   );
