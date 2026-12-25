@@ -1811,8 +1811,11 @@ describe("BenchmarkMatrix source tabs", () => {
 
     const lingSection = within(dialog).getByRole("region", { name: "LingLab" });
     expect(lingSection.querySelectorAll("[data-source-picker-item]")).toHaveLength(4);
-    fireEvent.click(within(lingSection).getByRole("button", { name: "展开其余 2 个" }));
+    const lingHeaderBtn = within(lingSection).getByRole("button", { name: /LingLab.*展开其余 2 个/ });
+    expect(lingHeaderBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(lingHeaderBtn);
     expect(lingSection.querySelectorAll("[data-source-picker-item]")).toHaveLength(6);
+    expect(within(lingSection).getByRole("button", { name: /LingLab.*收起/ })).toHaveAttribute("aria-expanded", "true");
 
     // 悬停高亮，移开到空白后立即取消高亮
     const firstLingItem = lingSection.querySelector("[data-source-picker-item]") as HTMLElement;

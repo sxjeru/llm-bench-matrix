@@ -14,7 +14,7 @@ import {
 
 export type SourcePickerSortMode = "provider" | "recent" | "alpha";
 export type SourceGroupSortMode = "count" | "alpha";
-export type SourcePickerScope = "all" | "pinned" | "recent" | "new";
+export type SourcePickerScope = "all" | "pinned" | "recent";
 
 export type SourceMeta = {
   key: string;
@@ -62,7 +62,6 @@ type SourceColorCandidate = {
 export const SOURCE_GROUP_SPECIAL_KEY = "__SPECIAL__";
 export const SOURCE_GROUP_OTHER_KEY = "__OTHER__";
 export const SOURCE_GROUP_COLLAPSE_THRESHOLD = SOURCE_GROUP_AUTO_COLLAPSE_LIMIT;
-export const SOURCE_NEW_FILTER_MIN_NON_AA_COUNT = 3;
 
 export type SourceTimeBucket = {
   key: string;
@@ -431,45 +430,6 @@ export function formatSourceShortTime(
     return `${date.getFullYear()}-${month}-${day}`;
   }
   return `${month}-${day}`;
-}
-
-/**
- * 「最近更新」筛选列表：
- * - 保留所有满足绿点 isNew 规则的来源（含 AA）；
- * - 额外保底纳入除 All 与 Artificial Analysis 外最新更新的前 N 个来源（默认 3 个），
- *   不影响顶栏/标签上绿点 isNew 的原规则。
- */
-export function buildRecentUpdatedSourceItems(
-  items: readonly SourceMeta[],
-  minNonAaCount: number = SOURCE_NEW_FILTER_MIN_NON_AA_COUNT
-): SourceMeta[] {
-  const includedKeys = new Set<string>();
-
-  for (const item of items) {
-    if (!item.isAll && item.isNew) {
-      includedKeys.add(item.key);
-    }
-  }
-
-  const nonAaWithTime = items
-    .filter((item) => !item.isAll && !item.isAggregator && item.latestUpdatedAtMs !== null)
-    .sort((left, right) => (
-      (right.latestUpdatedAtMs ?? 0) - (left.latestUpdatedAtMs ?? 0)
-      || left.key.localeCompare(right.key)
-    ));
-
-  for (const item of nonAaWithTime.slice(0, minNonAaCount)) {
-    includedKeys.add(item.key);
-  }
-
-  return items
-    .filter((item) => includedKeys.has(item.key))
-    .sort((left, right) => {
-      const timeLeft = left.latestUpdatedAtMs ?? left.earliestAddedAtMs ?? -Infinity;
-      const timeRight = right.latestUpdatedAtMs ?? right.earliestAddedAtMs ?? -Infinity;
-      if (timeLeft !== timeRight) return timeRight - timeLeft;
-      return compareSourceTabKeysByVersion(left.key, right.key);
-    });
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;

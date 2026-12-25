@@ -10,14 +10,12 @@ import {
   Copy,
   Layers,
   Search,
-  Sparkles,
   Star,
   X
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HighlightText } from "./highlight-text";
 import {
-  buildRecentUpdatedSourceItems,
   buildSourceMetaGroups,
   buildSourceTimeBuckets,
   filterAndSortSourceMeta,
@@ -249,11 +247,6 @@ export function SourcePickerPanel({
     [recentSourceKeys, metaByKey]
   );
 
-  const newItems = useMemo(
-    () => buildRecentUpdatedSourceItems(sourceMetaList),
-    [sourceMetaList]
-  );
-
   const allGroups = useMemo(
     () => buildSourceMetaGroups(sourceMetaList, groupSortMode),
     [sourceMetaList, groupSortMode]
@@ -265,12 +258,11 @@ export function SourcePickerPanel({
   const scopedBaseItems = useMemo(() => {
     if (scope === "pinned") return pinnedItems;
     if (scope === "recent") return recentItems;
-    if (scope === "new") return newItems;
     if (selectedGroupKey) {
       return sourceMetaList.filter((item) => item.groupKey === selectedGroupKey);
     }
     return sourceMetaList;
-  }, [scope, selectedGroupKey, pinnedItems, recentItems, newItems, sourceMetaList]);
+  }, [scope, selectedGroupKey, pinnedItems, recentItems, sourceMetaList]);
 
   const filteredItems = useMemo(
     () => filterAndSortSourceMeta(scopedBaseItems, trimmedQuery, sortMode),
@@ -637,7 +629,7 @@ export function SourcePickerPanel({
           <div className="flex shrink-0 items-center gap-0.5 rounded-xl border border-white/12 bg-slate-950/35 p-0.5 text-xs">
             {(
               [
-                { value: "provider", label: "厂商分组" },
+                { value: "provider", label: "提供商" },
                 { value: "recent", label: "最近更新" },
                 { value: "alpha", label: "名称" }
               ] as const
@@ -711,18 +703,6 @@ export function SourcePickerPanel({
           >
             最近访问 {recentItems.length}
           </button>
-          <button
-            type="button"
-            aria-pressed={scope === "new"}
-            className={`shrink-0 rounded-full border px-2.5 py-1 ${
-              scope === "new"
-                ? "border-emerald-400/55 bg-emerald-500/20 font-semibold text-emerald-200"
-                : "border-white/12 bg-white/[0.03] text-base-content/75"
-            }`}
-            onClick={() => handleSelectScope("new")}
-          >
-            最近更新 {newItems.length}
-          </button>
         </div>
 
         {/* 主体：左厂商索引 + 右来源列表 */}
@@ -781,24 +761,6 @@ export function SourcePickerPanel({
                   最近访问
                 </span>
                 <span className="tabular-nums opacity-65">{recentItems.length}</span>
-              </button>
-
-              <button
-                type="button"
-                title="最近 3 天内更新，除 AA 外保底最新 3 个；绿点仍按 3 天内或最新前 2 个标记"
-                aria-pressed={scope === "new"}
-                className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
-                  scope === "new"
-                    ? "bg-emerald-500/22 font-semibold text-emerald-200"
-                    : "text-slate-200/80 hover:bg-white/10 hover:text-white"
-                }`}
-                onClick={() => handleSelectScope("new")}
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Sparkles size={12} aria-hidden="true" />
-                  最近更新
-                </span>
-                <span className="tabular-nums opacity-65">{newItems.length}</span>
               </button>
             </div>
 
@@ -949,47 +911,61 @@ export function SourcePickerPanel({
                   const visibleItems = hiddenActive ? [...leadingItems, hiddenActive] : leadingItems;
                   const hiddenCount = trailingItems.length - (hiddenActive ? 1 : 0);
 
+                  const isToggleable = canCollapse && (hiddenCount > 0 || isExpanded);
+                  const headerContent = (
+                    <>
+                      <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-base-content/85">
+                        {group.brandDotColor ? (
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: group.brandDotColor }}
+                          />
+                        ) : null}
+                        <span className="truncate">{group.label}</span>
+                        <span className="tabular-nums text-[11px] font-normal text-base-content/45">
+                          {group.items.length}
+                        </span>
+                      </span>
+                      {isToggleable ? (
+                        <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-sky-300/85 group-hover/header:text-sky-200">
+                          {isExpanded ? (
+                            <>
+                              <ChevronUp size={12} aria-hidden="true" />
+                              收起
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown size={12} aria-hidden="true" />
+                              展开其余 {hiddenCount} 个
+                            </>
+                          )}
+                        </span>
+                      ) : null}
+                    </>
+                  );
+
                   return (
                     <section key={group.key} aria-label={group.label}>
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-base-content/80">
-                          {group.brandDotColor ? (
-                            <span
-                              aria-hidden="true"
-                              className="inline-block h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: group.brandDotColor }}
-                            />
-                          ) : null}
-                          <span className="truncate">{group.label}</span>
-                          <span className="tabular-nums text-[11px] font-normal text-base-content/45">
-                            {group.items.length}
-                          </span>
+                      {isToggleable ? (
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          className="group/header mb-1.5 flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-white/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400/80"
+                          onClick={() => {
+                            setExpandedGroups((prev) => ({
+                              ...prev,
+                              [group.key]: !prev[group.key]
+                            }));
+                          }}
+                        >
+                          {headerContent}
+                        </button>
+                      ) : (
+                        <div className="mb-1.5 flex items-center justify-between gap-2 px-1.5 py-0.5">
+                          {headerContent}
                         </div>
-                        {canCollapse && (hiddenCount > 0 || isExpanded) ? (
-                          <button
-                            type="button"
-                            className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-sky-300/85 hover:bg-white/8 hover:text-sky-200"
-                            onClick={() => {
-                              setExpandedGroups((prev) => ({
-                                ...prev,
-                                [group.key]: !prev[group.key]
-                              }));
-                            }}
-                          >
-                            {isExpanded ? (
-                              <>
-                                <ChevronUp size={12} aria-hidden="true" />
-                                收起
-                              </>
-                            ) : (
-                              <>
-                                <ChevronDown size={12} aria-hidden="true" />
-                                展开其余 {hiddenCount} 个
-                              </>
-                            )}
-                          </button>
-                        ) : null}
-                      </div>
+                      )}
 
                       <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
                         {visibleItems.map(renderSourceRow)}
