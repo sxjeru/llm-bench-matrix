@@ -9,12 +9,15 @@ import {
   MODEL_ORDER_BY_SOURCE_STORAGE_KEY,
   MODEL_SELECTION_BY_SOURCE_STORAGE_KEY,
   PARAMS_ROWS_IN_OVERALL_STORAGE_KEY,
+  PINNED_SOURCES_STORAGE_KEY,
   PRICE_ROWS_IN_OVERALL_STORAGE_KEY,
+  RECENT_SOURCES_STORAGE_KEY,
   SHOW_CATEGORY_STORAGE_KEY,
   SHOW_DUPLICATE_STORAGE_KEY,
   SHOW_PARAMS_ROWS_STORAGE_KEY,
   SHOW_PRICE_ROWS_STORAGE_KEY,
   SHOW_SOURCE_VALUES_STORAGE_KEY,
+  SOURCE_RECENT_MAX_COUNT,
   EXPORT_FOOTNOTE_ENABLED_STORAGE_KEY
 } from "./constants";
 import { clampHeatmapAlpha, normalizeHexColor } from "./colors";
@@ -251,6 +254,45 @@ export function saveColumnWidthBySource(value: Record<string, Record<string, num
   } catch {
     // ignore storage access errors gracefully
   }
+}
+
+function loadStoredStringArray(storageKey: string, limit?: number): string[] {
+  try {
+    const saved = window.localStorage.getItem(storageKey);
+    if (!saved) return [];
+    const parsed = JSON.parse(saved) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const unique = Array.from(
+      new Set(parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0))
+    );
+    return typeof limit === "number" ? unique.slice(0, limit) : unique;
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredStringArray(storageKey: string, value: string[]) {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(value));
+  } catch {
+    // ignore storage access errors gracefully
+  }
+}
+
+export function loadPinnedSources(): string[] {
+  return loadStoredStringArray(PINNED_SOURCES_STORAGE_KEY);
+}
+
+export function savePinnedSources(value: string[]) {
+  saveStoredStringArray(PINNED_SOURCES_STORAGE_KEY, value);
+}
+
+export function loadRecentSources(): string[] {
+  return loadStoredStringArray(RECENT_SOURCES_STORAGE_KEY, SOURCE_RECENT_MAX_COUNT);
+}
+
+export function saveRecentSources(value: string[]) {
+  saveStoredStringArray(RECENT_SOURCES_STORAGE_KEY, value.slice(0, SOURCE_RECENT_MAX_COUNT));
 }
 
 export function useMatrixPreferenceStorage({

@@ -470,16 +470,19 @@ export function BenchmarkMatrix({
 
   const {
     sourceOptions,
+    quickBarCandidateOptions,
+    sourceMetaList,
     activeSource,
     activeSourceRef,
     hasSourceData,
     visibleSourceOptions,
     overflowSourceOptions,
-    overflowSourceMenuOptions,
-    promotedOverflowSourceKey,
     sourceNewStateByKey,
+    pinnedSourceKeys,
+    recentSourceKeys,
+    togglePinnedSource,
     getSourceTabDisplayText,
-    getSourceTabTextColor,
+    getSourceTabBrandDotColor,
     getSourceTabTitle,
     setSourceAndUrl
   } = useMatrixSourceTabs({
@@ -1999,18 +2002,23 @@ export function BenchmarkMatrix({
         sourceTabsViewportRef={sourceTabsViewportRef}
         sourceTabsMeasureRef={sourceTabsMeasureRef}
         sourceOptions={sourceOptions}
+        quickBarCandidateOptions={quickBarCandidateOptions}
         visibleSourceOptions={visibleSourceOptions}
         overflowSourceOptions={overflowSourceOptions}
-        overflowSourceMenuOptions={overflowSourceMenuOptions}
-        promotedOverflowSourceKey={promotedOverflowSourceKey}
+        sourceMetaList={sourceMetaList}
         sourceNewStateByKey={sourceNewStateByKey}
+        sourceNewReferenceTime={sourceNewReferenceTime}
+        pinnedSourceKeys={pinnedSourceKeys}
+        recentSourceKeys={recentSourceKeys}
+        togglePinnedSource={togglePinnedSource}
         activeSource={activeSource}
         isSourceOverflowMenuOpen={isSourceOverflowMenuOpen}
         setIsSourceOverflowMenuOpen={setIsSourceOverflowMenuOpen}
         setSourceAndUrl={setSourceAndUrl}
         getSourceTabDisplayText={getSourceTabDisplayText}
-        getSourceTabTextColor={getSourceTabTextColor}
+        getSourceTabBrandDotColor={getSourceTabBrandDotColor}
         getSourceTabTitle={getSourceTabTitle}
+        urlSyncEnabled={urlSyncEnabled}
         isFullscreen={isFullscreen}
         toggleFullscreen={toggleFullscreen}
         compareModelOrderLength={compareModelOrder.length}

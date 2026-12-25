@@ -1,0 +1,844 @@
+"use client";
+
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  Layers,
+  Search,
+  Sparkles,
+  Star,
+  X
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HighlightText } from "./highlight-text";
+import {
+  buildSourceMetaGroups,
+  filterAndSortSourceMeta,
+  formatSourceShortTime,
+  SOURCE_GROUP_COLLAPSE_THRESHOLD,
+  type SourceMeta,
+  type SourcePickerScope,
+  type SourcePickerSortMode
+} from "./source-meta";
+
+type SourcePickerPanelProps = {
+  id: string;
+  isOpen: boolean;
+  onClose: (restoreFocus?: boolean) => void;
+  sourceMetaList: SourceMeta[];
+  activeSource: string;
+  pinnedSourceKeys: string[];
+  recentSourceKeys: string[];
+  sourceNewReferenceTime: number | null;
+  onSelectSource: (sourceKey: string) => void;
+  onTogglePinnedSource: (sourceKey: string) => void;
+  getSourceTitle: (sourceKey: string) => string;
+};
+
+function hasTextSelectionInside(element: HTMLElement) {
+  if (typeof window === "undefined") return false;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return false;
+  const { anchorNode, focusNode } = selection;
+  return Boolean(
+    (anchorNode && element.contains(anchorNode)) || (focusNode && element.contains(focusNode))
+  );
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fall through to legacy fallback
+    }
+  }
+
+  if (typeof document === "undefined") return false;
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.left = "-9999px";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const copied = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
+function SourceBrandDot({ item }: { item: SourceMeta }) {
+  if (item.isAll) {
+    return <Layers size={12} className="shrink-0 text-sky-300/85" aria-hidden="true" />;
+  }
+  if (item.isAggregator) {
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-block h-2 w-2 shrink-0 rotate-45 rounded-[2px]"
+        style={{ backgroundColor: item.brandDotColor ?? "#38bdf8" }}
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-block h-2 w-2 shrink-0 rounded-full"
+      style={{
+        backgroundColor: item.brandDotColor ?? "rgba(148, 163, 184, 0.55)"
+      }}
+    />
+  );
+}
+
+export function SourcePickerPanel({
+  id,
+  isOpen,
+  onClose,
+  sourceMetaList,
+  activeSource,
+  pinnedSourceKeys,
+  recentSourceKeys,
+  sourceNewReferenceTime,
+  onSelectSource,
+  onTogglePinnedSource,
+  getSourceTitle
+}: SourcePickerPanelProps) {
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const [query, setQuery] = useState("");
+  const [sortMode, setSortMode] = useState<SourcePickerSortMode>("provider");
+  const [scope, setScope] = useState<SourcePickerScope>("all");
+  const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+
+  if (prevIsOpen !== isOpen) {
+    setPrevIsOpen(isOpen);
+    if (!isOpen) {
+      setQuery("");
+      setActiveIndex(0);
+    }
+  }
+
+  const metaByKey = useMemo(() => {
+    const map = new Map<string, SourceMeta>();
+    for (const meta of sourceMetaList) {
+      map.set(meta.key, meta);
+    }
+    return map;
+  }, [sourceMetaList]);
+
+  const pinnedSet = useMemo(() => new Set(pinnedSourceKeys), [pinnedSourceKeys]);
+
+  const pinnedItems = useMemo(
+    () => pinnedSourceKeys
+      .map((key) => metaByKey.get(key))
+      .filter((item): item is SourceMeta => Boolean(item)),
+    [pinnedSourceKeys, metaByKey]
+  );
+
+  const recentItems = useMemo(
+    () => recentSourceKeys
+      .map((key) => metaByKey.get(key))
+      .filter((item): item is SourceMeta => Boolean(item)),
+    [recentSourceKeys, metaByKey]
+  );
+
+  const newItems = useMemo(
+    () => sourceMetaList.filter((item) => item.isNew),
+    [sourceMetaList]
+  );
+
+  const allGroups = useMemo(
+    () => buildSourceMetaGroups(sourceMetaList),
+    [sourceMetaList]
+  );
+
+  const trimmedQuery = query.trim();
+  const isSearching = trimmedQuery.length > 0;
+
+  const scopedBaseItems = useMemo(() => {
+    if (scope === "pinned") return pinnedItems;
+    if (scope === "recent") return recentItems;
+    if (scope === "new") return newItems;
+    if (selectedGroupKey) {
+      return sourceMetaList.filter((item) => item.groupKey === selectedGroupKey);
+    }
+    return sourceMetaList;
+  }, [scope, selectedGroupKey, pinnedItems, recentItems, newItems, sourceMetaList]);
+
+  const filteredItems = useMemo(
+    () => filterAndSortSourceMeta(scopedBaseItems, trimmedQuery, sortMode),
+    [scopedBaseItems, trimmedQuery, sortMode]
+  );
+
+  const visibleGroups = useMemo(() => {
+    if (isSearching || sortMode !== "provider") return [];
+    return buildSourceMetaGroups(filteredItems);
+  }, [isSearching, sortMode, filteredItems]);
+
+  const shouldCollapseGroups = !isSearching && sortMode === "provider" && scope === "all" && !selectedGroupKey;
+
+  // 展平当前可见顺序，供 ↑↓ 键盘导航和 Enter 选择共用
+  const navigableItems = useMemo(() => {
+    if (isSearching || sortMode !== "provider") {
+      return filteredItems;
+    }
+
+    const result: SourceMeta[] = [];
+    for (const group of visibleGroups) {
+      const canCollapse = shouldCollapseGroups && !group.isPinnedGroup && !group.isOtherGroup && group.items.length > SOURCE_GROUP_COLLAPSE_THRESHOLD;
+      const isExpanded = expandedGroups[group.key] === true;
+
+      if (!canCollapse || isExpanded) {
+        result.push(...group.items);
+        continue;
+      }
+
+      const leading = group.items.slice(0, SOURCE_GROUP_COLLAPSE_THRESHOLD);
+      const hiddenActive = group.items
+        .slice(SOURCE_GROUP_COLLAPSE_THRESHOLD)
+        .find((item) => item.key === activeSource);
+
+      result.push(...leading);
+      if (hiddenActive) result.push(hiddenActive);
+    }
+    return result;
+  }, [isSearching, sortMode, filteredItems, visibleGroups, shouldCollapseGroups, expandedGroups, activeSource]);
+
+  const activeItemIndex = navigableItems.length === 0 ? -1 : Math.min(activeIndex, navigableItems.length - 1);
+  const activeKey = activeItemIndex >= 0 ? navigableItems[activeItemIndex]?.key ?? null : null;
+
+  const navIndexByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    navigableItems.forEach((item, index) => {
+      map.set(item.key, index);
+    });
+    return map;
+  }, [navigableItems]);
+
+  // 每次打开面板时聚焦搜索框并重置键盘光标
+  useEffect(() => {
+    if (!isOpen) return;
+    const rafId = window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isOpen]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || activeItemIndex < 0) return;
+    const target = scrollAreaRef.current?.querySelector<HTMLElement>(`[data-picker-index="${activeItemIndex}"]`);
+    target?.scrollIntoView?.({ block: "nearest" });
+  }, [isOpen, activeItemIndex]);
+
+  const handleCopy = useCallback(async (item: SourceMeta) => {
+    const ok = await copyTextToClipboard(item.displayText);
+    if (!ok) return;
+    setCopiedKey(item.key);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === item.key ? null : prev));
+    }, 1500);
+  }, []);
+
+  const handleSelectScope = (nextScope: SourcePickerScope) => {
+    setScope(nextScope);
+    setSelectedGroupKey(null);
+    setActiveIndex(0);
+    searchInputRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleSelectGroup = (groupKey: string) => {
+    setScope("all");
+    setSelectedGroupKey((prev) => (prev === groupKey ? null : groupKey));
+    setActiveIndex(0);
+    searchInputRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleClose = useCallback((restoreFocus = false) => {
+    setQuery("");
+    setActiveIndex(0);
+    onClose(restoreFocus);
+  }, [onClose]);
+
+  const handleSelectSource = useCallback((sourceKey: string) => {
+    setQuery("");
+    setActiveIndex(0);
+    onSelectSource(sourceKey);
+  }, [onSelectSource]);
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (query) {
+        setQuery("");
+        setActiveIndex(0);
+        return;
+      }
+      handleClose(true);
+      return;
+    }
+
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (navigableItems.length === 0) return;
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActiveIndex((prev) => (prev + step + navigableItems.length) % navigableItems.length);
+      return;
+    }
+
+    if (event.key === "Enter" && event.target === searchInputRef.current) {
+      const target = activeItemIndex >= 0 ? navigableItems[activeItemIndex] : null;
+      if (!target) return;
+      event.preventDefault();
+      handleSelectSource(target.key);
+    }
+  };
+
+  if (!isOpen) return null;
+
+  const renderSourceRow = (item: SourceMeta) => {
+    const isSelected = item.key === activeSource;
+    const isPinned = pinnedSet.has(item.key);
+    const isCopied = copiedKey === item.key;
+    const navIndex = navIndexByKey.get(item.key) ?? -1;
+    const isKeyboardFocused = navIndex >= 0 && activeKey === item.key && navIndex === activeItemIndex;
+    const timeLabel = formatSourceShortTime(item.latestUpdatedAtMs ?? item.earliestAddedAtMs, sourceNewReferenceTime);
+
+    return (
+      <div
+        key={item.key}
+        data-picker-index={navIndex >= 0 ? navIndex : undefined}
+        data-source-picker-item={item.key}
+        className={`source-picker-item group flex min-w-0 items-center gap-1 rounded-lg border px-1.5 py-1 transition-colors ${
+          isSelected
+            ? "border-primary/55 bg-primary/20 text-primary-content"
+            : isKeyboardFocused
+              ? "border-white/25 bg-white/10 text-base-content"
+              : "border-transparent bg-white/[0.02] text-base-content/85 hover:border-white/12 hover:bg-white/[0.07]"
+        }`}
+        onMouseEnter={() => {
+          if (navIndex >= 0) setActiveIndex(navIndex);
+        }}
+      >
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded py-0.5 pl-0.5 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+          aria-pressed={isSelected}
+          title={getSourceTitle(item.key)}
+          onClick={(event) => {
+            if (hasTextSelectionInside(event.currentTarget)) return;
+            handleSelectSource(item.key);
+          }}
+        >
+          <SourceBrandDot item={item} />
+          <span className={`min-w-0 flex-1 truncate select-text ${isSelected ? "font-semibold" : "font-medium"}`}>
+            <HighlightText text={item.displayText} query={trimmedQuery} />
+          </span>
+          {item.isNew ? (
+            <span className="shrink-0 rounded-full bg-emerald-400/15 px-1.5 py-px text-[10px] font-semibold leading-tight text-emerald-300 ring-1 ring-emerald-300/35">
+              新
+            </span>
+          ) : null}
+          {isSearching && item.providerName && item.providerName !== item.displayText ? (
+            <span className="hidden shrink-0 rounded bg-white/6 px-1.5 py-px text-[10px] text-base-content/50 sm:inline">
+              <HighlightText text={item.providerName} query={trimmedQuery} />
+            </span>
+          ) : null}
+          {timeLabel && !item.isAll ? (
+            <span className="shrink-0 text-[10px] tabular-nums text-base-content/45">
+              {timeLabel}
+            </span>
+          ) : null}
+        </button>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {!item.isAll ? (
+            <button
+              type="button"
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-opacity hover:bg-white/12 hover:text-base-content focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+                isCopied
+                  ? "text-emerald-300 opacity-100"
+                  : "text-base-content/45 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+              }`}
+              aria-label={`复制 ${item.displayText}`}
+              title={isCopied ? "已复制" : "复制名称"}
+              onClick={() => void handleCopy(item)}
+            >
+              {isCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+            </button>
+          ) : null}
+
+          {!item.isAll ? (
+            <button
+              type="button"
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-opacity hover:bg-white/12 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+                isPinned
+                  ? "text-amber-300 opacity-100"
+                  : "text-base-content/45 opacity-70 hover:text-amber-200 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+              }`}
+              aria-label={isPinned ? `取消收藏 ${item.displayText}` : `收藏 ${item.displayText}`}
+              aria-pressed={isPinned}
+              title={isPinned ? "取消收藏" : "收藏到快捷栏"}
+              onClick={() => onTogglePinnedSource(item.key)}
+            >
+              <Star size={12} fill={isPinned ? "currentColor" : "none"} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
+  const renderQuickChip = (item: SourceMeta) => {
+    const isSelected = item.key === activeSource;
+    return (
+      <button
+        key={`chip-${item.key}`}
+        type="button"
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+          isSelected
+            ? "border-primary/60 bg-primary/25 font-semibold text-primary-content"
+            : "border-white/12 bg-white/[0.04] text-base-content/80 hover:border-white/25 hover:bg-white/10"
+        }`}
+        onClick={() => handleSelectSource(item.key)}
+        title={getSourceTitle(item.key)}
+      >
+        <SourceBrandDot item={item} />
+        <span className="truncate">{item.displayText}</span>
+        {item.isNew ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-300" aria-hidden="true" /> : null}
+      </button>
+    );
+  };
+
+  const showQuickStrips = !isSearching && scope === "all" && !selectedGroupKey && (pinnedItems.length > 0 || recentItems.length > 0);
+  const recentStripItems = recentItems.filter((item) => !pinnedSet.has(item.key));
+
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className="source-picker-backdrop md:hidden"
+        onClick={() => handleClose(true)}
+      />
+
+      <div
+        id={id}
+        role="dialog"
+        aria-modal="false"
+        aria-label="选择数据源"
+        className="source-picker-panel"
+        onKeyDown={handleKeyDown}
+      >
+        {/* 头部：搜索 + 排序 + 关闭 */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-white/10 px-3 py-2.5">
+          <div className="relative flex min-w-[180px] flex-1 items-center">
+            <Search size={14} className="pointer-events-none absolute left-2.5 text-base-content/45" aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              autoComplete="off"
+              className="h-9 w-full rounded-xl border border-white/12 bg-slate-950/60 pl-8 pr-8 text-sm text-base-content placeholder:text-base-content/40 focus:border-primary/60 focus:outline-none"
+              placeholder="搜索来源名称或厂商（支持 ^ ! 语法）"
+              aria-label="搜索数据源"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setActiveIndex(0);
+              }}
+            />
+            {query ? (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-base-content/50 hover:bg-white/10 hover:text-base-content"
+                onClick={() => {
+                  setQuery("");
+                  setActiveIndex(0);
+                  searchInputRef.current?.focus({ preventScroll: true });
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-slate-950/45 p-0.5 text-xs">
+            {(
+              [
+                { value: "provider", label: "厂商分组" },
+                { value: "recent", label: "最近更新" },
+                { value: "alpha", label: "名称" }
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={sortMode === option.value}
+                className={`rounded-lg px-2 py-1 transition-colors ${
+                  sortMode === option.value
+                    ? "bg-primary/40 font-semibold text-primary-content"
+                    : "text-base-content/65 hover:bg-white/8 hover:text-base-content"
+                }`}
+                onClick={() => {
+                  setSortMode(option.value);
+                  setActiveIndex(0);
+                }}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            aria-label="关闭数据源面板"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-base-content/55 hover:bg-white/10 hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            onClick={() => handleClose(true)}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* 移动端横向快捷筛选 */}
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/8 px-3 py-2 text-xs md:hidden">
+          <button
+            type="button"
+            aria-pressed={scope === "all" && !selectedGroupKey}
+            className={`shrink-0 rounded-full border px-2.5 py-1 ${
+              scope === "all" && !selectedGroupKey
+                ? "border-primary/60 bg-primary/25 font-semibold text-primary-content"
+                : "border-white/12 bg-white/[0.03] text-base-content/75"
+            }`}
+            onClick={() => handleSelectScope("all")}
+          >
+            全部 {sourceMetaList.length}
+          </button>
+          <button
+            type="button"
+            aria-pressed={scope === "pinned"}
+            className={`shrink-0 rounded-full border px-2.5 py-1 ${
+              scope === "pinned"
+                ? "border-amber-400/55 bg-amber-500/20 font-semibold text-amber-200"
+                : "border-white/12 bg-white/[0.03] text-base-content/75"
+            }`}
+            onClick={() => handleSelectScope("pinned")}
+          >
+            已收藏 {pinnedItems.length}
+          </button>
+          <button
+            type="button"
+            aria-pressed={scope === "recent"}
+            className={`shrink-0 rounded-full border px-2.5 py-1 ${
+              scope === "recent"
+                ? "border-primary/60 bg-primary/25 font-semibold text-primary-content"
+                : "border-white/12 bg-white/[0.03] text-base-content/75"
+            }`}
+            onClick={() => handleSelectScope("recent")}
+          >
+            最近访问 {recentItems.length}
+          </button>
+          <button
+            type="button"
+            aria-pressed={scope === "new"}
+            className={`shrink-0 rounded-full border px-2.5 py-1 ${
+              scope === "new"
+                ? "border-emerald-400/55 bg-emerald-500/20 font-semibold text-emerald-200"
+                : "border-white/12 bg-white/[0.03] text-base-content/75"
+            }`}
+            onClick={() => handleSelectScope("new")}
+          >
+            最近更新 {newItems.length}
+          </button>
+        </div>
+
+        {/* 主体：左厂商索引 + 右来源列表 */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <aside
+            aria-label="数据源筛选"
+            className="source-picker-scroll hidden w-[196px] shrink-0 overflow-y-auto border-r border-white/10 p-2 md:block"
+          >
+            <div className="space-y-0.5 text-xs">
+              <button
+                type="button"
+                aria-pressed={scope === "all" && !selectedGroupKey}
+                className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
+                  scope === "all" && !selectedGroupKey
+                    ? "bg-primary/25 font-semibold text-primary-content"
+                    : "text-base-content/75 hover:bg-white/8 hover:text-base-content"
+                }`}
+                onClick={() => handleSelectScope("all")}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Layers size={12} aria-hidden="true" />
+                  全部来源
+                </span>
+                <span className="tabular-nums opacity-65">{sourceMetaList.length}</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={scope === "pinned"}
+                className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
+                  scope === "pinned"
+                    ? "bg-amber-500/20 font-semibold text-amber-200"
+                    : "text-base-content/75 hover:bg-white/8 hover:text-base-content"
+                }`}
+                onClick={() => handleSelectScope("pinned")}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Star size={12} aria-hidden="true" />
+                  已收藏
+                </span>
+                <span className="tabular-nums opacity-65">{pinnedItems.length}</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={scope === "recent"}
+                className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
+                  scope === "recent"
+                    ? "bg-primary/25 font-semibold text-primary-content"
+                    : "text-base-content/75 hover:bg-white/8 hover:text-base-content"
+                }`}
+                onClick={() => handleSelectScope("recent")}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock size={12} aria-hidden="true" />
+                  最近访问
+                </span>
+                <span className="tabular-nums opacity-65">{recentItems.length}</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={scope === "new"}
+                className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
+                  scope === "new"
+                    ? "bg-emerald-500/20 font-semibold text-emerald-200"
+                    : "text-base-content/75 hover:bg-white/8 hover:text-base-content"
+                }`}
+                onClick={() => handleSelectScope("new")}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Sparkles size={12} aria-hidden="true" />
+                  最近更新
+                </span>
+                <span className="tabular-nums opacity-65">{newItems.length}</span>
+              </button>
+            </div>
+
+            {allGroups.length > 0 ? (
+              <div className="mt-3 border-t border-white/10 pt-2">
+                <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-base-content/45">
+                  厂商 / 家族
+                </div>
+                <div className="space-y-0.5 text-xs">
+                  {allGroups.map((group) => {
+                    const isActiveGroup = scope === "all" && selectedGroupKey === group.key;
+                    return (
+                      <button
+                        key={group.key}
+                        type="button"
+                        aria-pressed={isActiveGroup}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left transition-colors ${
+                          isActiveGroup
+                            ? "bg-white/14 font-semibold text-base-content"
+                            : "text-base-content/70 hover:bg-white/8 hover:text-base-content"
+                        }`}
+                        onClick={() => handleSelectGroup(group.key)}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: group.brandDotColor ?? "rgba(148, 163, 184, 0.5)" }}
+                          />
+                          <span className="truncate">{group.label}</span>
+                        </span>
+                        <span className="shrink-0 tabular-nums text-[10px] opacity-55">
+                          {group.items.length}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </aside>
+
+          <div
+            ref={scrollAreaRef}
+            className="source-picker-scroll min-w-0 flex-1 overflow-y-auto p-3"
+          >
+            {isSearching ? (
+              <div className="mb-2 flex items-center justify-between text-[11px] text-base-content/55">
+                <span>匹配 {filteredItems.length} / {scopedBaseItems.length} 个来源</span>
+                <button
+                  type="button"
+                  className="text-sky-300 hover:underline"
+                  onClick={() => {
+                    setQuery("");
+                    setActiveIndex(0);
+                    searchInputRef.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  清除关键词
+                </button>
+              </div>
+            ) : null}
+
+            {showQuickStrips ? (
+              <div className="mb-3 space-y-2.5 border-b border-white/10 pb-3">
+                {pinnedItems.length > 0 ? (
+                  <div>
+                    <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-amber-200/90">
+                      <Star size={11} fill="currentColor" aria-hidden="true" />
+                      已收藏
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {pinnedItems.map(renderQuickChip)}
+                    </div>
+                  </div>
+                ) : null}
+
+                {recentStripItems.length > 0 ? (
+                  <div>
+                    <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-base-content/60">
+                      <Clock size={11} aria-hidden="true" />
+                      最近访问
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {recentStripItems.map(renderQuickChip)}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {filteredItems.length === 0 ? (
+              <div className="flex h-36 flex-col items-center justify-center gap-1.5 text-center text-xs text-base-content/50">
+                <span>
+                  {isSearching
+                    ? "没有匹配的来源"
+                    : scope === "pinned"
+                      ? "暂无收藏来源，点击任意来源右侧的星标即可收藏"
+                      : scope === "recent"
+                        ? "暂无最近访问记录"
+                        : "当前分类下暂无来源"}
+                </span>
+              </div>
+            ) : !isSearching && sortMode === "provider" ? (
+              <div className="space-y-4">
+                {visibleGroups.map((group) => {
+                  const canCollapse =
+                    shouldCollapseGroups
+                    && !group.isPinnedGroup
+                    && !group.isOtherGroup
+                    && group.items.length > SOURCE_GROUP_COLLAPSE_THRESHOLD;
+                  const isExpanded = expandedGroups[group.key] === true;
+                  const leadingItems = canCollapse && !isExpanded
+                    ? group.items.slice(0, SOURCE_GROUP_COLLAPSE_THRESHOLD)
+                    : group.items;
+                  const trailingItems = canCollapse && !isExpanded
+                    ? group.items.slice(SOURCE_GROUP_COLLAPSE_THRESHOLD)
+                    : [];
+                  const hiddenActive = trailingItems.find((item) => item.key === activeSource) ?? null;
+                  const visibleItems = hiddenActive ? [...leadingItems, hiddenActive] : leadingItems;
+                  const hiddenCount = trailingItems.length - (hiddenActive ? 1 : 0);
+
+                  return (
+                    <section key={group.key} aria-label={group.label}>
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-base-content/80">
+                          {group.brandDotColor ? (
+                            <span
+                              aria-hidden="true"
+                              className="inline-block h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: group.brandDotColor }}
+                            />
+                          ) : null}
+                          <span className="truncate">{group.label}</span>
+                          <span className="tabular-nums text-[11px] font-normal text-base-content/45">
+                            {group.items.length}
+                          </span>
+                        </div>
+                        {canCollapse && (hiddenCount > 0 || isExpanded) ? (
+                          <button
+                            type="button"
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-sky-300/85 hover:bg-white/8 hover:text-sky-200"
+                            onClick={() => {
+                              setExpandedGroups((prev) => ({
+                                ...prev,
+                                [group.key]: !prev[group.key]
+                              }));
+                            }}
+                          >
+                            {isExpanded ? (
+                              <>
+                                <ChevronUp size={12} aria-hidden="true" />
+                                收起
+                              </>
+                            ) : (
+                              <>
+                                <ChevronDown size={12} aria-hidden="true" />
+                                展开其余 {hiddenCount} 个
+                              </>
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                        {visibleItems.map(renderSourceRow)}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                {filteredItems.map(renderSourceRow)}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 底部快捷键提示 */}
+        <div className="hidden items-center justify-between border-t border-white/10 px-3 py-1.5 text-[11px] text-base-content/50 md:flex">
+          <span className="tabular-nums">共 {sourceMetaList.length} 个来源</span>
+          <div className="flex items-center gap-3">
+            <span><kbd className="rounded border border-white/15 bg-white/6 px-1 py-px font-mono text-[10px]">↑↓</kbd> 选择</span>
+            <span><kbd className="rounded border border-white/15 bg-white/6 px-1 py-px font-mono text-[10px]">Enter</kbd> 切换</span>
+            <span><kbd className="rounded border border-white/15 bg-white/6 px-1 py-px font-mono text-[10px]">Esc</kbd> 关闭</span>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}

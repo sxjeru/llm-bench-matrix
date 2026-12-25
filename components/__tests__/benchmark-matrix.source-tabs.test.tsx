@@ -416,7 +416,7 @@ describe("BenchmarkMatrix source tabs", () => {
     expect(ornithTabs).toEqual(["Ornith-1.0-27B", "Ornith-1.0-9B", "Ornith-1.0-3B"]);
   });
 
-  test("source 页签文本使用 provider 颜色，首字符加粗，选中后恢复白色加粗", async () => {
+  test("source 页签使用品牌圆点区分厂商，正文保持中性色，选中态保留圆点并带下划线标记", async () => {
     await renderReady(
       <BenchmarkMatrix
         sourceOptions={["text:Claude Opus 4.7"]}
@@ -438,25 +438,26 @@ describe("BenchmarkMatrix source tabs", () => {
     );
 
     const sourceTab = screen.getByRole("tab", { name: "Claude Opus 4.7" });
-    const coloredLabel = sourceTab.querySelector(".source-tab-label") as HTMLElement;
+    const dot = sourceTab.querySelector('[data-source-brand-dot="1"]') as HTMLElement;
+    const label = sourceTab.querySelector(".source-tab-label") as HTMLElement;
     const visibleText = sourceTab.querySelector(".source-tab-label-text");
-    const firstCharacter = sourceTab.querySelector("span.font-bold");
 
     expect(sourceTab.parentElement).toHaveClass("tabs");
-    expect(coloredLabel).toHaveTextContent("Claude Opus 4.7");
-    expect(coloredLabel).toHaveClass("text-sm");
-    expect(coloredLabel).toHaveStyle({ color: "rgb(240, 240, 240)" });
+    expect(label).toHaveTextContent("Claude Opus 4.7");
+    expect(label.style.color).toBe("");
+    expect(dot).toHaveStyle({ backgroundColor: "rgb(240, 240, 240)" });
     expect(visibleText).toHaveClass("font-medium");
-    expect(firstCharacter).toHaveTextContent("C");
 
     fireEvent.click(sourceTab);
 
     await waitFor(() => {
       expect(sourceTab).toHaveClass("tab-active");
+      expect(sourceTab).toHaveClass("source-tab-active-underline");
     });
 
-    expect(coloredLabel.style.color).toBe("");
-    expect(visibleText).toHaveClass("font-bold");
+    expect(label.style.color).toBe("");
+    expect(dot).toHaveStyle({ backgroundColor: "rgb(240, 240, 240)" });
+    expect(visibleText).toHaveClass("font-semibold");
   });
 
   test("未配置自定义 provider 颜色的 source 页签不使用 fallback 颜色", async () => {
@@ -526,9 +527,9 @@ describe("BenchmarkMatrix source tabs", () => {
     );
 
     const sourceTab = screen.getByRole("tab", { name: "Claude Opus 4.7" });
-    const coloredLabel = sourceTab.querySelector(".source-tab-label") as HTMLElement;
+    const dot = sourceTab.querySelector('[data-source-brand-dot="1"]') as HTMLElement;
 
-    expect(coloredLabel).toHaveStyle({ color: "rgb(240, 240, 240)" });
+    expect(dot).toHaveStyle({ backgroundColor: "rgb(240, 240, 240)" });
   });
 
   test("非全部 source 页签优先展示 source 同系列模型，再按系列覆盖率和模型名排序", async () => {
@@ -1250,18 +1251,24 @@ describe("BenchmarkMatrix source tabs", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "展开溢出页签" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "搜索或浏览全部来源" })).toHaveTextContent("全部 5");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "展开溢出页签" }));
-
+    const trigger = screen.getByRole("button", { name: "搜索或浏览全部来源" });
     const tablist = screen.getByRole("tablist");
+    expect(tablist.contains(trigger)).toBe(false);
+    expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "选择数据源" });
     expect(within(tablist).queryByRole("menu")).toBeNull();
-    expect(screen.getByRole("tab", { name: "S4" })).toHaveAttribute("aria-selected", "false");
+    const s4Button = dialog.querySelector('[data-source-picker-item="text:S4"] button');
+    expect(s4Button).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("tab", { name: "All" })).toHaveAttribute("aria-selected", "true");
   });
 
-  test("从溢出下拉选择 source 后，在下拉原位置显示占位符", async () => {
+  test("从选择面板选择溢出 source 后，在顶栏保持可见且高亮，并记录最近访问而不显示占位符", async () => {
     vi.stubGlobal("ResizeObserver", undefined);
 
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
@@ -1285,10 +1292,10 @@ describe("BenchmarkMatrix source tabs", () => {
       }
 
       if (element.dataset.sourceTabMeasure === "more") {
-        return makeRect(28, 36);
+        return makeRect(88, 36);
       }
 
-      return makeRect(120, 36);
+      return makeRect(270, 36);
     });
 
     const { container } = await renderReady(
@@ -1359,20 +1366,22 @@ describe("BenchmarkMatrix source tabs", () => {
     window.dispatchEvent(new Event("resize"));
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "展开溢出页签" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "搜索或浏览全部来源" })).toHaveTextContent("全部 5");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "展开溢出页签" }));
-    fireEvent.click(screen.getByRole("tab", { name: "S1" }));
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    const dialog = screen.getByRole("dialog", { name: "选择数据源" });
+    const s1Button = dialog.querySelector('[data-source-picker-item="text:S1"] button');
+    expect(s1Button).not.toBeNull();
+    fireEvent.click(s1Button!);
 
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: "S1" })).toHaveAttribute("aria-selected", "true");
     });
 
-    await waitFor(() => {
-      const placeholder = container.querySelector('[data-source-tab-placeholder="text:S1"]');
-      expect(placeholder).toHaveTextContent("S1");
-    });
+    expect(screen.queryByRole("dialog", { name: "选择数据源" })).not.toBeInTheDocument();
+    expect(container.querySelector('[data-source-tab-placeholder="text:S1"]')).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem("benchmark-matrix:recent-sources") ?? "[]")).toEqual(["text:S1"]);
   });
 
   test("首屏要等 enqueueStateUpdate 刷完才渲染页签", async () => {
@@ -1601,7 +1610,7 @@ describe("BenchmarkMatrix source tabs", () => {
     const viewport = container.querySelector('[data-source-tabs-viewport="1"]') as HTMLElement | null;
     expect(viewport).not.toBeNull();
 
-    // 容纳 3 个页签（All, Artificial Analysis, Gamma_VeryRecent）+ overflow 按钮
+    // 容纳 3 个页签（All, Artificial Analysis, Gamma_VeryRecent）+ 搜索触发按钮
     Object.defineProperty(viewport!, "clientWidth", {
       configurable: true,
       value: 340
@@ -1612,23 +1621,198 @@ describe("BenchmarkMatrix source tabs", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "展开溢出页签" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "搜索或浏览全部来源" })).toHaveTextContent("全部 6");
     });
 
     // 第一行仅包含 All, Artificial Analysis, Gamma_VeryRecent
-    const firstRowTabs = container
-      .querySelectorAll('.tabs.flex.flex-1 [role="tab"]');
+    const firstRowTabs = container.querySelectorAll('[role="tablist"] [role="tab"]');
     const firstRowLabels = Array.from(firstRowTabs).map((el) => el.textContent?.trim() ?? "");
     expect(firstRowLabels).toEqual(["All", "Artificial Analysis", "Gamma_VeryRecent"]);
 
-    // 展开下拉框
-    fireEvent.click(screen.getByRole("button", { name: "展开溢出页签" }));
+    // 展开选择面板并切换到名称排序
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    const dialog = screen.getByRole("dialog", { name: "选择数据源" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "名称" }));
 
-    // 下拉框内的溢出页签按首字母/版本排序 (Alpha_Old, Beta_Recent, Zeta_Old)
-    const overflowTabs = container
-      .querySelectorAll('#benchmark-matrix-source-tabs-overflow [role="tab"]');
-    const overflowLabels = Array.from(overflowTabs).map((el) => el.textContent?.trim() ?? "");
-    expect(overflowLabels).toEqual(["Alpha_Old", "Beta_Recent", "Zeta_Old"]);
+    const pickerKeys = Array.from(dialog.querySelectorAll("[data-source-picker-item]"))
+      .map((el) => el.getAttribute("data-source-picker-item"));
+    expect(pickerKeys).toEqual([
+      "__ALL__",
+      "text:Artificial Analysis",
+      "text:Alpha_Old",
+      "text:Beta_Recent",
+      "text:Gamma_VeryRecent",
+      "text:Zeta_Old"
+    ]);
+  });
+
+  test("选择面板支持 Ctrl+K 打开、搜索高亮、方向键与回车切换、Esc 关闭并支持 IME 保护", async () => {
+    await renderReady(
+      <BenchmarkMatrix
+        sourceOptions={["text:Claude Opus 5.5", "text:DeepSeek-V4.1-Flash", "text:Gemini 4 Argon"]}
+        rows={[
+          {
+            providerName: "Anthropic",
+            modelName: "Claude Opus 5.5",
+            benchmarkName: "Bench-1",
+            benchmarkType: "General",
+            benchTime: "2026-05-01T00:00:00.000Z",
+            valueRaw: "80",
+            valueNum: 80,
+            source: "text:Claude Opus 5.5"
+          },
+          {
+            providerName: "DeepSeek",
+            modelName: "DeepSeek-V4.1-Flash",
+            benchmarkName: "Bench-1",
+            benchmarkType: "General",
+            benchTime: "2026-05-02T00:00:00.000Z",
+            valueRaw: "82",
+            valueNum: 82,
+            source: "text:DeepSeek-V4.1-Flash"
+          },
+          {
+            providerName: "Google",
+            modelName: "Gemini 4 Argon",
+            benchmarkName: "Bench-1",
+            benchmarkType: "General",
+            benchTime: "2026-05-03T00:00:00.000Z",
+            valueRaw: "84",
+            valueNum: 84,
+            source: "text:Gemini 4 Argon"
+          }
+        ]}
+      />
+    );
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "选择数据源" });
+    const input = within(dialog).getByRole("searchbox", { name: "搜索数据源" });
+
+    fireEvent.change(input, { target: { value: "Deep" } });
+    expect(within(dialog).getByText("匹配 1 / 4 个来源")).toBeInTheDocument();
+
+    // IME 合成期内按 Enter 不得确认切换
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(screen.getByRole("dialog", { name: "选择数据源" })).toBeInTheDocument();
+
+    // Esc 先清空搜索词，再按一次关闭面板
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input).toHaveValue("");
+    expect(screen.getByRole("dialog", { name: "选择数据源" })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "Gemini" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "选择数据源" })).not.toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: "Gemini 4 Argon" })).toHaveAttribute("aria-selected", "true");
+    });
+
+    // 再次打开后 Esc 直接关闭
+    fireEvent.keyDown(window, { key: "/" });
+    const reopened = await screen.findByRole("dialog", { name: "选择数据源" });
+    fireEvent.keyDown(within(reopened).getByRole("searchbox", { name: "搜索数据源" }), { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "选择数据源" })).not.toBeInTheDocument();
+  });
+
+  test("选择面板支持收藏持久化、复制名称、点击外部关闭且鼠标移出不会误关", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText }
+    });
+
+    const { container } = await renderReady(
+      <BenchmarkMatrix
+        sourceOptions={["text:Claude Opus 5.5", "text:Gemini 4 Argon"]}
+        rows={[
+          {
+            providerName: "Anthropic",
+            modelName: "Claude Opus 5.5",
+            benchmarkName: "Bench-1",
+            benchmarkType: "General",
+            benchTime: "2026-05-01T00:00:00.000Z",
+            valueRaw: "80",
+            valueNum: 80,
+            source: "text:Claude Opus 5.5"
+          },
+          {
+            providerName: "Google",
+            modelName: "Gemini 4 Argon",
+            benchmarkName: "Bench-1",
+            benchmarkType: "General",
+            benchTime: "2026-05-02T00:00:00.000Z",
+            valueRaw: "82",
+            valueNum: 82,
+            source: "text:Gemini 4 Argon"
+          }
+        ]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    const dialog = screen.getByRole("dialog", { name: "选择数据源" });
+
+    // 鼠标移出容器不会自动关闭面板
+    const wrapper = container.querySelector('[data-source-tabs-viewport="1"]')?.parentElement;
+    if (wrapper) {
+      fireEvent.mouseLeave(wrapper);
+    }
+    expect(screen.getByRole("dialog", { name: "选择数据源" })).toBeInTheDocument();
+
+    // 收藏
+    const pinButton = within(dialog).getByRole("button", { name: "收藏 Claude Opus 5.5" });
+    fireEvent.click(pinButton);
+    await waitFor(() => {
+      expect(JSON.parse(window.localStorage.getItem("benchmark-matrix:pinned-sources") ?? "[]")).toEqual([
+        "text:Claude Opus 5.5"
+      ]);
+    });
+
+    // 复制名称
+    const copyButton = within(dialog).getByRole("button", { name: "复制 Claude Opus 5.5" });
+    fireEvent.click(copyButton);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("Claude Opus 5.5");
+    });
+
+    // 点击外部关闭
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("dialog", { name: "选择数据源" })).not.toBeInTheDocument();
+  });
+
+  test("厂商分组超过阈值时默认折叠，并支持展开与限制隐藏测宽节点数量", async () => {
+    const lingSources = Array.from({ length: 6 }, (_, idx) => `text:Ling-3.${idx}-flash`);
+    const extraSources = Array.from({ length: 16 }, (_, idx) => `text:Extra-${idx + 1}`);
+    const allSources = [...lingSources, ...extraSources];
+
+    const { container } = await renderReady(
+      <BenchmarkMatrix
+        sourceOptions={allSources}
+        rows={allSources.map((source, idx) => ({
+          providerName: source.includes("Ling-") ? "LingLab" : `Provider-${idx}`,
+          modelName: source.replace("text:", ""),
+          benchmarkName: "Bench-1",
+          benchmarkType: "General",
+          benchTime: `2026-05-${String((idx % 20) + 1).padStart(2, "0")}T00:00:00.000Z`,
+          valueRaw: "80",
+          valueNum: 80,
+          source
+        }))}
+      />
+    );
+
+    // 隐藏测宽容器只渲染受限的候选集（<= 16），不再全量双倍渲染
+    const measureNodes = container.querySelectorAll('[data-source-tab-measure="item"]');
+    expect(measureNodes.length).toBeLessThanOrEqual(16);
+
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    const dialog = screen.getByRole("dialog", { name: "选择数据源" });
+    const lingSection = within(dialog).getByRole("region", { name: "LingLab" });
+
+    expect(lingSection.querySelectorAll("[data-source-picker-item]")).toHaveLength(4);
+    fireEvent.click(within(lingSection).getByRole("button", { name: "展开其余 2 个" }));
+    expect(lingSection.querySelectorAll("[data-source-picker-item]")).toHaveLength(6);
   });
 
 });

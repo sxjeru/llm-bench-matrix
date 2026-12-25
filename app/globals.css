@@ -142,9 +142,114 @@ a {
   white-space: pre;
   -webkit-user-select: text;
   user-select: text;
-  text-shadow:
-    0 0 6px color-mix(in srgb, currentColor 35%, transparent),
-    0 0 12px color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.source-tab-active-underline {
+  position: relative;
+}
+
+.source-tab-active-underline::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 2px;
+  border-block-end: 2px solid currentColor;
+  border-radius: 999px;
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+.source-picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 190;
+  background: rgba(2, 6, 17, 0.62);
+  backdrop-filter: blur(2px);
+}
+
+.source-picker-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1120px;
+  max-height: min(72vh, 640px);
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 179, 232, 0.22);
+  background:
+    radial-gradient(120% 100% at 0% 0%, rgba(93, 167, 255, 0.09), transparent 45%),
+    linear-gradient(180deg, rgba(16, 25, 45, 0.98), rgba(10, 17, 32, 0.98));
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(18px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .source-picker-panel {
+    animation: source-picker-enter 140ms ease-out;
+  }
+}
+
+@keyframes source-picker-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.source-picker-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+  overscroll-behavior: contain;
+}
+
+.source-picker-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.source-picker-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.source-picker-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.source-picker-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.38);
+}
+
+@media (max-width: 767px) {
+  .source-picker-panel {
+    position: fixed;
+    inset: auto 0 0 0;
+    top: auto;
+    z-index: 200;
+    max-width: none;
+    max-height: 82dvh;
+    border-radius: 18px 18px 0 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+@media (pointer: coarse) {
+  .source-picker-item button {
+    min-height: 36px;
+  }
 }
 
 .page {
