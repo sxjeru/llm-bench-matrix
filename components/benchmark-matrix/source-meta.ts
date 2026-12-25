@@ -62,6 +62,13 @@ type SourceColorCandidate = {
 export const SOURCE_GROUP_SPECIAL_KEY = "__SPECIAL__";
 export const SOURCE_GROUP_OTHER_KEY = "__OTHER__";
 export const SOURCE_GROUP_COLLAPSE_THRESHOLD = SOURCE_GROUP_AUTO_COLLAPSE_LIMIT;
+export const SOURCE_NEW_FILTER_MIN_NON_AA_COUNT = 3;
+
+export type SourceTimeBucket = {
+  key: string;
+  label: string;
+  items: SourceMeta[];
+};
 
 function getRowProviderDisplayName(row: MatrixInputRow): string {
   return row.providerDisplayName?.trim() || row.providerName || "Unknown";
@@ -424,4 +431,100 @@ export function formatSourceShortTime(
     return `${date.getFullYear()}-${month}-${day}`;
   }
   return `${month}-${day}`;
+}
+
+/**
+ * 「最近更新」筛选列表：
+ * - 保留所有满足绿点 isNew 规则的来源（含 AA）；
+ * - 额外保底纳入除 All 与 Artificial Analysis 外最新更新的前 N 个来源（默认 3 个），
+ *   不影响顶栏/标签上绿点 isNew 的原规则。
+ */
+export function buildRecentUpdatedSourceItems(
+  items: readonly SourceMeta[],
+  minNonAaCount: number = SOURCE_NEW_FILTER_MIN_NON_AA_COUNT
+): SourceMeta[] {
+  const includedKeys = new Set<string>();
+
+  for (const item of items) {
+    if (!item.isAll && item.isNew) {
+      includedKeys.add(item.key);
+    }
+  }
+
+  const nonAaWithTime = items
+    .filter((item) => !item.isAll && !item.isAggregator && item.latestUpdatedAtMs !== null)
+    .sort((left, right) => (
+      (right.latestUpdatedAtMs ?? 0) - (left.latestUpdatedAtMs ?? 0)
+      || left.key.localeCompare(right.key)
+    ));
+
+  for (const item of nonAaWithTime.slice(0, minNonAaCount)) {
+    includedKeys.add(item.key);
+  }
+
+  return items
+    .filter((item) => includedKeys.has(item.key))
+    .sort((left, right) => {
+      const timeLeft = left.latestUpdatedAtMs ?? left.earliestAddedAtMs ?? -Infinity;
+      const timeRight = right.latestUpdatedAtMs ?? right.earliestAddedAtMs ?? -Infinity;
+      if (timeLeft !== timeRight) return timeRight - timeLeft;
+      return compareSourceTabKeysByVersion(left.key, right.key);
+    });
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 将「最近更新」排序模式下的来源按时间段分桶，避免多厂商混排成无序彩点墙。
+ * 空桶自动隐藏；All 不参与时间分桶（单独过滤掉）。
+ */
+export function buildSourceTimeBuckets(
+  items: readonly SourceMeta[],
+  referenceTimeMs: number | null
+): SourceTimeBucket[] {
+  const buckets: SourceTimeBucket[] = [
+    { key: "today", label: "今天", items: [] },
+    { key: "3d", label: "近 3 天", items: [] },
+    { key: "7d", label: "近 7 天", items: [] },
+    { key: "30d", label: "近 30 天", items: [] },
+    { key: "older", label: "更早", items: [] },
+    { key: "unknown", label: "无时间记录", items: [] }
+  ];
+
+  const byKey = new Map(buckets.map((bucket) => [bucket.key, bucket]));
+  const ref = referenceTimeMs ?? Date.now();
+
+  for (const item of items) {
+    if (item.isAll) continue;
+
+    const ts = item.latestUpdatedAtMs ?? item.earliestAddedAtMs;
+    if (ts === null) {
+      byKey.get("unknown")!.items.push(item);
+      continue;
+    }
+
+    const ageMs = ref - ts;
+    if (ageMs <= DAY_MS) {
+      byKey.get("today")!.items.push(item);
+    } else if (ageMs <= 3 * DAY_MS) {
+      byKey.get("3d")!.items.push(item);
+    } else if (ageMs <= 7 * DAY_MS) {
+      byKey.get("7d")!.items.push(item);
+    } else if (ageMs <= 30 * DAY_MS) {
+      byKey.get("30d")!.items.push(item);
+    } else {
+      byKey.get("older")!.items.push(item);
+    }
+  }
+
+  for (const bucket of buckets) {
+    bucket.items.sort((left, right) => {
+      const timeLeft = left.latestUpdatedAtMs ?? left.earliestAddedAtMs ?? -Infinity;
+      const timeRight = right.latestUpdatedAtMs ?? right.earliestAddedAtMs ?? -Infinity;
+      if (timeLeft !== timeRight) return timeRight - timeLeft;
+      return compareSourceTabKeysByVersion(left.key, right.key);
+    });
+  }
+
+  return buckets.filter((bucket) => bucket.items.length > 0);
 }

@@ -17,7 +17,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HighlightText } from "./highlight-text";
 import {
+  buildRecentUpdatedSourceItems,
   buildSourceMetaGroups,
+  buildSourceTimeBuckets,
   filterAndSortSourceMeta,
   formatSourceShortTime,
   SOURCE_GROUP_COLLAPSE_THRESHOLD,
@@ -76,6 +78,90 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function selectCloudLabelText(button: HTMLElement) {
+  if (typeof window === "undefined") return;
+  const label = button.querySelector(".source-tab-label-text");
+  const selection = window.getSelection();
+  if (!label || !selection || !button.isConnected) return;
+  const range = document.createRange();
+  range.selectNodeContents(label);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function renderCloudItem(
+  item: SourceMeta,
+  {
+    isSelected,
+    isPinned,
+    isFocused,
+    navIndex,
+    title,
+    onHoverStart,
+    onHoverEnd,
+    onSelect
+  }: {
+    isSelected: boolean;
+    isPinned: boolean;
+    isFocused: boolean;
+    navIndex: number;
+    title: string;
+    onHoverStart: () => void;
+    onHoverEnd: () => void;
+    onSelect: (sourceKey: string) => void;
+  }
+) {
+  const [firstChar = "", ...restChars] = Array.from(item.displayText);
+  const restText = restChars.join("");
+
+  return (
+    <button
+      key={item.key}
+      type="button"
+      data-picker-index={navIndex >= 0 ? navIndex : undefined}
+      data-source-picker-item={item.key}
+      data-source-cloud-item="1"
+      data-focused={isFocused ? "1" : "0"}
+      aria-pressed={isSelected}
+      title={title}
+      className={`relative inline-flex h-8 shrink-0 items-center gap-1 overflow-visible rounded-[10px] px-2.5 text-[13px] transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400/80 ${
+        isSelected
+          ? "bg-primary/55 font-bold text-primary-content shadow-[0_2px_12px_rgba(93,167,255,0.26),inset_0_1px_0_rgba(255,255,255,0.18)]"
+          : isFocused
+            ? "bg-white/12 text-slate-50"
+            : "text-slate-100/90 hover:bg-white/10"
+      }`}
+      onMouseEnter={onHoverStart}
+      onMouseLeave={onHoverEnd}
+      onClick={(event) => {
+        if (hasTextSelectionInside(event.currentTarget)) return;
+        onSelect(item.key);
+      }}
+      onDoubleClick={(event) => selectCloudLabelText(event.currentTarget)}
+    >
+      {isPinned ? (
+        <Star size={10} fill="currentColor" className="shrink-0 text-amber-300" aria-hidden="true" />
+      ) : null}
+      <span
+        className="source-tab-label"
+        data-label={item.displayText}
+        style={!isSelected && item.configuredBrandColor ? { color: item.configuredBrandColor } : undefined}
+      >
+        <span className={`source-tab-label-text ${isSelected ? "font-bold" : "font-medium"}`}>
+          {firstChar ? <span className="font-bold">{firstChar}</span> : null}
+          {restText}
+        </span>
+      </span>
+      {item.isNew ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute right-[3px] top-[4px] h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_0_1px_rgba(6,78,59,0.75),0_0_8px_rgba(110,231,183,0.45)]"
+        />
+      ) : null}
+    </button>
+  );
 }
 
 function SourceBrandDot({ item }: { item: SourceMeta }) {
@@ -164,7 +250,7 @@ export function SourcePickerPanel({
   );
 
   const newItems = useMemo(
-    () => sourceMetaList.filter((item) => item.isNew),
+    () => buildRecentUpdatedSourceItems(sourceMetaList),
     [sourceMetaList]
   );
 
@@ -198,8 +284,20 @@ export function SourcePickerPanel({
 
   const shouldCollapseGroups = !isSearching && sortMode === "provider" && scope === "all" && !selectedGroupKey;
 
+  const useRecentBucketsView = !isSearching && sortMode === "recent";
+  const useAlphaCloudView = !isSearching && sortMode === "alpha";
+
+  const timeBuckets = useMemo(() => {
+    if (!useRecentBucketsView) return [];
+    return buildSourceTimeBuckets(filteredItems, sourceNewReferenceTime);
+  }, [useRecentBucketsView, filteredItems, sourceNewReferenceTime]);
+
   // 展平当前可见顺序，供 ↑↓ 键盘导航和 Enter 选择共用
   const navigableItems = useMemo(() => {
+    if (useRecentBucketsView) {
+      return timeBuckets.flatMap((bucket) => bucket.items);
+    }
+
     if (isSearching || sortMode !== "provider") {
       return filteredItems;
     }
@@ -223,7 +321,7 @@ export function SourcePickerPanel({
       if (hiddenActive) result.push(hiddenActive);
     }
     return result;
-  }, [isSearching, sortMode, filteredItems, visibleGroups, shouldCollapseGroups, expandedGroups, activeSource]);
+  }, [useRecentBucketsView, timeBuckets, isSearching, sortMode, filteredItems, visibleGroups, shouldCollapseGroups, expandedGroups, activeSource]);
 
   const activeKeyboardIndex =
     keyboardIndex === null || navigableItems.length === 0
@@ -456,13 +554,15 @@ export function SourcePickerPanel({
     );
   };
 
-  const renderQuickChip = (item: SourceMeta) => {
+  const renderQuickChip = (item: SourceMeta, singleRow = false) => {
     const isSelected = item.key === activeSource;
     return (
       <button
         key={`chip-${item.key}`}
         type="button"
-        className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+          singleRow ? "h-[26px] max-w-[210px] shrink-0 whitespace-nowrap leading-none" : "max-w-full py-1"
+        } ${
           isSelected
             ? "border-primary/60 bg-primary/25 font-semibold text-primary-content"
             : "border-white/12 bg-white/[0.04] text-base-content/80 hover:border-white/25 hover:bg-white/10"
@@ -505,7 +605,7 @@ export function SourcePickerPanel({
               type="search"
               autoComplete="off"
               className="source-picker-search-input h-9 w-full rounded-xl border border-white/15 bg-slate-950/45 pl-8 pr-8 text-sm text-slate-100 placeholder:text-slate-300/45 transition-colors focus:border-sky-400/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/35"
-              placeholder="搜索来源名称或厂商（支持 ^ ! 语法）"
+              placeholder="搜索来源名称或厂商"
               aria-label="搜索数据源"
               value={query}
               onChange={(event) => {
@@ -685,7 +785,7 @@ export function SourcePickerPanel({
 
               <button
                 type="button"
-                title="最近 3 天内更新，或最新更新的前 2 个来源"
+                title="最近 3 天内更新，除 AA 外保底最新 3 个；绿点仍按 3 天内或最新前 2 个标记"
                 aria-pressed={scope === "new"}
                 className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
                   scope === "new"
@@ -796,7 +896,7 @@ export function SourcePickerPanel({
                       已收藏
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {pinnedItems.map(renderQuickChip)}
+                      {pinnedItems.map((item) => renderQuickChip(item, false))}
                     </div>
                   </div>
                 ) : null}
@@ -807,8 +907,11 @@ export function SourcePickerPanel({
                       <Clock size={11} aria-hidden="true" />
                       最近访问
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {recentStripItems.map(renderQuickChip)}
+                    <div
+                      data-recent-strip="1"
+                      className="flex max-h-[26px] flex-wrap items-center gap-1.5 overflow-hidden"
+                    >
+                      {recentStripItems.map((item) => renderQuickChip(item, true))}
                     </div>
                   </div>
                 ) : null}
@@ -893,6 +996,64 @@ export function SourcePickerPanel({
                       </div>
                     </section>
                   );
+                })}
+              </div>
+            ) : useRecentBucketsView ? (
+              <div className="space-y-3.5" data-source-time-buckets="1">
+                {timeBuckets.map((bucket) => (
+                  <section key={bucket.key} aria-label={bucket.label} data-source-time-bucket={bucket.key}>
+                    <div className="mb-1.5 flex items-center gap-2 text-xs font-semibold text-slate-300/80">
+                      <span>{bucket.label}</span>
+                      <span className="tabular-nums text-[11px] font-normal text-slate-300/45">
+                        {bucket.items.length}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5">
+                      {bucket.items.map((item) => {
+                        const navIndex = navIndexByKey.get(item.key) ?? -1;
+                        const isHovered = hoveredKey === item.key;
+                        const isFocused = isHovered || (hoveredKey === null && navIndex >= 0 && navIndex === activeKeyboardIndex);
+                        return renderCloudItem(item, {
+                          isSelected: item.key === activeSource,
+                          isPinned: pinnedSet.has(item.key),
+                          isFocused,
+                          navIndex,
+                          title: getSourceTitle(item.key),
+                          onHoverStart: () => {
+                            setHoveredKey(item.key);
+                            setKeyboardIndex(null);
+                          },
+                          onHoverEnd: () => {
+                            setHoveredKey((prev) => (prev === item.key ? null : prev));
+                          },
+                          onSelect: handleSelectSource
+                        });
+                      })}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            ) : useAlphaCloudView ? (
+              <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5" data-source-cloud-view="1">
+                {filteredItems.map((item) => {
+                  const navIndex = navIndexByKey.get(item.key) ?? -1;
+                  const isHovered = hoveredKey === item.key;
+                  const isFocused = isHovered || (hoveredKey === null && navIndex >= 0 && navIndex === activeKeyboardIndex);
+                  return renderCloudItem(item, {
+                    isSelected: item.key === activeSource,
+                    isPinned: pinnedSet.has(item.key),
+                    isFocused,
+                    navIndex,
+                    title: getSourceTitle(item.key),
+                    onHoverStart: () => {
+                      setHoveredKey(item.key);
+                      setKeyboardIndex(null);
+                    },
+                    onHoverEnd: () => {
+                      setHoveredKey((prev) => (prev === item.key ? null : prev));
+                    },
+                    onSelect: handleSelectSource
+                  });
                 })}
               </div>
             ) : (

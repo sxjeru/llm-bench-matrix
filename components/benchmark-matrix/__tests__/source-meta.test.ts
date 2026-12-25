@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { SOURCE_ALL, SOURCE_EMPTY } from "@/components/benchmark-matrix/constants";
 import {
+  buildRecentUpdatedSourceItems,
   buildSourceMetaGroups,
   buildSourceMetaList,
+  buildSourceTimeBuckets,
   filterAndSortSourceMeta,
   formatSourceShortTime,
   SOURCE_GROUP_OTHER_KEY,
@@ -111,5 +113,72 @@ describe("source-meta", () => {
     expect(formatSourceShortTime(ref - 3 * 3_600_000, ref)).toBe("3小时前");
     expect(formatSourceShortTime(ref - 4 * 86_400_000, ref)).toBe("4天前");
     expect(formatSourceShortTime(Date.parse("2025-12-01T00:00:00.000Z"), ref)).toBe("2025-12-01");
+  });
+
+  test("buildRecentUpdatedSourceItems 除 AA 外保底 3 个且不影响 isNew 标记", () => {
+    const list = buildSourceMetaList(
+      [
+        makeRow({ providerName: "AA", modelName: "M0", source: "text:Artificial Analysis", benchTime: "2026-04-20T00:00:00.000Z" }),
+        makeRow({ providerName: "P1", modelName: "M1", source: "text:S1", benchTime: "2026-04-19T00:00:00.000Z" }),
+        makeRow({ providerName: "P2", modelName: "M2", source: "text:S2", benchTime: "2026-04-18T00:00:00.000Z" }),
+        makeRow({ providerName: "P3", modelName: "M3", source: "text:S3", benchTime: "2026-04-17T00:00:00.000Z" }),
+        makeRow({ providerName: "P4", modelName: "M4", source: "text:S4", benchTime: "2026-04-16T00:00:00.000Z" })
+      ],
+      [
+        { key: SOURCE_ALL, label: "All" },
+        { key: "text:Artificial Analysis", label: "text:Artificial Analysis" },
+        { key: "text:S1", label: "text:S1" },
+        { key: "text:S2", label: "text:S2" },
+        { key: "text:S3", label: "text:S3" },
+        { key: "text:S4", label: "text:S4" }
+      ],
+      new Map([
+        ["text:Artificial Analysis", { updatedAtMs: Date.parse("2026-04-20T00:00:00.000Z"), isNew: true }],
+        ["text:S1", { updatedAtMs: Date.parse("2026-04-19T00:00:00.000Z"), isNew: true }],
+        ["text:S2", { updatedAtMs: Date.parse("2026-04-18T00:00:00.000Z"), isNew: false }],
+        ["text:S3", { updatedAtMs: Date.parse("2026-04-17T00:00:00.000Z"), isNew: false }],
+        ["text:S4", { updatedAtMs: Date.parse("2026-04-16T00:00:00.000Z"), isNew: false }]
+      ])
+    );
+
+    const recentItems = buildRecentUpdatedSourceItems(list);
+    expect(recentItems.map((i) => i.displayText)).toEqual([
+      "Artificial Analysis",
+      "S1",
+      "S2",
+      "S3"
+    ]);
+    // S2/S3 仍保持 isNew === false（绿点规则未被改动）
+    expect(recentItems.find((i) => i.displayText === "S2")?.isNew).toBe(false);
+    expect(recentItems.find((i) => i.displayText === "S3")?.isNew).toBe(false);
+  });
+
+  test("buildSourceTimeBuckets 按时间段分桶并跳过空桶与 All", () => {
+    const ref = Date.parse("2026-05-10T12:00:00.000Z");
+    const list = buildSourceMetaList(
+      [
+        makeRow({ providerName: "P1", modelName: "M1", source: "text:Today", benchTime: "2026-05-10T06:00:00.000Z" }),
+        makeRow({ providerName: "P2", modelName: "M2", source: "text:Week", benchTime: "2026-05-05T06:00:00.000Z" }),
+        makeRow({ providerName: "P3", modelName: "M3", source: "text:Old", benchTime: "2026-03-01T00:00:00.000Z" })
+      ],
+      [
+        { key: SOURCE_ALL, label: "All" },
+        { key: "text:Today", label: "text:Today" },
+        { key: "text:Week", label: "text:Week" },
+        { key: "text:Old", label: "text:Old" }
+      ],
+      new Map([
+        ["text:Today", { updatedAtMs: Date.parse("2026-05-10T06:00:00.000Z"), isNew: true }],
+        ["text:Week", { updatedAtMs: Date.parse("2026-05-05T06:00:00.000Z"), isNew: false }],
+        ["text:Old", { updatedAtMs: Date.parse("2026-03-01T00:00:00.000Z"), isNew: false }]
+      ])
+    );
+
+    const buckets = buildSourceTimeBuckets(list, ref);
+    expect(buckets.map((b) => [b.label, b.items.map((i) => i.displayText)])).toEqual([
+      ["今天", ["Today"]],
+      ["近 7 天", ["Week"]],
+      ["更早", ["Old"]]
+    ]);
   });
 });

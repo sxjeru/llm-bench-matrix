@@ -1857,4 +1857,50 @@ describe("BenchmarkMatrix source tabs", () => {
     expect(getSectionLabels()).toEqual(["总览", "ZetaLab", "AlphaLab"]);
   });
 
+  test("名称模式展示无注释流式彩光词云，最近更新按时间分桶，搜索时切回双列列表，且最近访问单行无滚动条", async () => {
+    window.localStorage.setItem(
+      "benchmark-matrix:recent-sources",
+      JSON.stringify(["text:Claude Opus 5", "text:DeepSeek-V4"])
+    );
+
+    await renderReady(
+      <BenchmarkMatrix
+        sourceOptions={["text:Claude Opus 5", "text:DeepSeek-V4"]}
+        rows={[
+          { providerName: "Anthropic", providerBrandColor: "#f09060", modelName: "Claude Opus 5", benchmarkName: "B1", benchmarkType: "General", benchTime: "2026-05-02T00:00:00.000Z", valueRaw: "80", valueNum: 80, source: "text:Claude Opus 5" },
+          { providerName: "DeepSeek", providerBrandColor: "#60a0ff", modelName: "DeepSeek-V4", benchmarkName: "B1", benchmarkType: "General", benchTime: "2026-05-01T00:00:00.000Z", valueRaw: "82", valueNum: 82, source: "text:DeepSeek-V4" }
+        ]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部来源" }));
+    const dialog = screen.getByRole("dialog", { name: "选择数据源" });
+
+    // 最近访问横条保持单行裁剪且无滚动条
+    const recentStrip = dialog.querySelector('[data-recent-strip="1"]');
+    expect(recentStrip).toHaveClass("max-h-[26px]", "overflow-hidden");
+    expect(recentStrip).not.toHaveClass("overflow-x-auto");
+
+    // 切换到「最近更新」：按时间分桶展示，且去掉说明注释与右侧来源计数
+    fireEvent.click(within(dialog).getByRole("button", { name: "最近更新" }));
+    expect(dialog.querySelector('[data-source-time-buckets="1"]')).not.toBeNull();
+    expect(within(dialog).queryByText(/按最近更新倒序/)).toBeNull();
+    expect(within(dialog).queryByText(/^\d+ 个来源$/)).toBeNull();
+
+    // 切换到「名称」：流式彩光词云，且无说明注释
+    fireEvent.click(within(dialog).getByRole("button", { name: "名称" }));
+    const cloudView = dialog.querySelector('[data-source-cloud-view="1"]');
+    expect(cloudView).not.toBeNull();
+    expect(within(dialog).queryByText(/按名称与版本流式排布/)).toBeNull();
+    const claudeCloudBtn = cloudView!.querySelector('[data-source-picker-item="text:Claude Opus 5"]') as HTMLElement;
+    expect(claudeCloudBtn.querySelector(".source-tab-label")).toHaveStyle({ color: "rgb(240, 144, 96)" });
+
+    // 输入搜索词后自动切回精准双列结果（带高亮与操作按钮）
+    const input = within(dialog).getByRole("searchbox", { name: "搜索数据源" });
+    fireEvent.change(input, { target: { value: "Deep" } });
+    expect(dialog.querySelector('[data-source-cloud-view="1"]')).toBeNull();
+    expect(dialog.querySelector('[data-source-time-buckets="1"]')).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "收藏 DeepSeek-V4" })).toBeInTheDocument();
+  });
+
 });
