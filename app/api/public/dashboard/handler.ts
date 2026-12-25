@@ -26,13 +26,15 @@ import {
  * 明文端点用独立路径而非 `?plain=1`：路径必然进缓存键，查询串常被各层 CDN 忽略。
  */
 const limiter = createRateLimiter(60, 60_000);
+const plainLimiter = createRateLimiter(10, 60_000);
 
 export async function handleDashboardRequest(
   request: Request,
   options: { plain?: boolean } = {}
 ): Promise<Response> {
+  const wantsPlain = options.plain === true;
   const clientKey = getRateLimitKey(request);
-  const rateLimit = limiter.check(clientKey);
+  const rateLimit = (wantsPlain ? plainLimiter : limiter).check(clientKey);
 
   if (!rateLimit.allowed) {
     return NextResponse.json(
@@ -48,7 +50,6 @@ export async function handleDashboardRequest(
     );
   }
 
-  const wantsPlain = options.plain === true;
   let versions = await getPublicDashboardSnapshotVersions();
   // 统一用 identity 变体：与线上旧的 br 副本 ETag 不同，避免条件请求复用二进制副本
   let etag = createPublicDashboardSnapshotEtag(versions, "identity");

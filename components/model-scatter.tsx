@@ -378,32 +378,6 @@ export function ModelScatter({
     [baseSourceRows, defaultViewRows, activeSource, aaRevisionsByRow, aaVersionCutoffs]
   );
 
-  /**
-   * Overall 与首页矩阵的总评同源：勾选低覆盖时吃全量行，取消勾选时回到矩阵默认视图。
-   * 之前固定只吃矩阵默认视图，导致 Overall 轴对开关完全无响应，与矩阵页行为不一致。
-   */
-  const overallMatrixRows = useMemo(
-    () => buildMatrixRows(
-      baseSourceRows,
-      showLowCoverageRows ? filteredRows : defaultViewRows,
-      SHOW_DUPLICATE_ROWS,
-      false,
-      activeSource,
-      "latest",
-      aaRevisionsByRow,
-      { versionCutoffs: aaVersionCutoffs }
-    ),
-    [
-      baseSourceRows,
-      defaultViewRows,
-      filteredRows,
-      showLowCoverageRows,
-      activeSource,
-      aaRevisionsByRow,
-      aaVersionCutoffs
-    ]
-  );
-
   /** 主要指标对应的 MatrixRow，用于给轴下拉标出默认展示的指标集合。 */
   const primaryMatrixRows = useMemo(
     () => buildMatrixRows(
@@ -446,6 +420,15 @@ export function ModelScatter({
       aaRevisionsByRow,
       aaVersionCutoffs
     ]
+  );
+
+  /**
+   * Overall 与首页矩阵的总评同源：勾选低覆盖时复用全量行，取消勾选时复用矩阵默认视图，
+   * 避免重复执行 buildMatrixRows。
+   */
+  const overallMatrixRows = useMemo(
+    () => (showLowCoverageRows ? allAxisMatrixRows : defaultViewMatrixRows),
+    [showLowCoverageRows, allAxisMatrixRows, defaultViewMatrixRows]
   );
 
   const priceMatrixRows = useMemo(
@@ -898,11 +881,12 @@ export function ModelScatter({
       .map(([providerName, meta]) => ({
         providerName,
         color: meta.color,
+        defaultCount: meta.defaultCount,
         count: visibleCountByProvider.get(providerName) ?? 0
       }))
       .sort(
         (left, right) =>
-          right.count - left.count || left.providerName.localeCompare(right.providerName)
+          right.defaultCount - left.defaultCount || left.providerName.localeCompare(right.providerName)
       );
   }, [
     baseModelColumns,

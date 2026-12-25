@@ -3025,7 +3025,10 @@ export function AdminConsole({
     setIsDeletingSourceData(true);
 
     try {
-      const result = await postJson("/api/admin/debug/delete-source", { source });
+      const result = await postJson("/api/admin/debug/delete-source", {
+        source,
+        deleteEmptySource: source.length === 0
+      });
       setDeleteSourceInput("");
       setConfirmDeleteSourceOpen(false);
 

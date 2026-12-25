@@ -5,6 +5,7 @@ import {
   startTransition,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode
 } from "react";
@@ -217,10 +218,20 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     return () => controller.abort();
   }, []);
 
+  const contextValue = useMemo<DashboardSnapshotContextValue>(
+    () => ({
+      snapshot,
+      stats: snapshot?.stats ?? fastStats,
+      isLoading,
+      error,
+      derived,
+      stage
+    }),
+    [snapshot, fastStats, isLoading, error, derived, stage]
+  );
+
   return (
-    <DashboardSnapshotContext.Provider
-      value={{ snapshot, stats: snapshot?.stats ?? fastStats, isLoading, error, derived, stage }}
-    >
+    <DashboardSnapshotContext.Provider value={contextValue}>
       {children}
     </DashboardSnapshotContext.Provider>
   );

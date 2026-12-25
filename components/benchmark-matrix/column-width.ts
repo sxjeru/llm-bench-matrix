@@ -126,7 +126,6 @@ type UseMatrixColumnResizeOptions = {
 const EMPTY_AUTO_MODEL_WIDTH_MAP: Map<string, number> = new Map();
 
 type UseMatrixColumnWidthsOptions = BuildAutoModelWidthMapOptions & {
-  activeSourceRef: MutableRefValue<string>;
   activeColumnWidthMap: Record<string, number>;
   setActiveColumnWidthMap: Dispatch<SetStateAction<Record<string, number>>>;
   columnWidthBySourceRef: MutableRefValue<Record<string, Record<string, number>>>;
@@ -734,7 +733,6 @@ export function useMatrixColumnWidths({
   displaySourceValueDeltasInCells,
   activeSource,
   sourceValueMode,
-  activeSourceRef,
   activeColumnWidthMap,
   setActiveColumnWidthMap,
   columnWidthBySourceRef,
@@ -783,8 +781,7 @@ export function useMatrixColumnWidths({
   useEffect(() => {
     if (!isColumnWidthLoaded) return;
 
-    const sourceKey = activeSourceRef.current;
-    const previousForSource = columnWidthBySourceRef.current[sourceKey] ?? {};
+    const previousForSource = columnWidthBySourceRef.current[activeSource] ?? {};
 
     if (areColumnWidthMapsEqual(previousForSource, activeColumnWidthMap)) {
       return;
@@ -792,7 +789,7 @@ export function useMatrixColumnWidths({
 
     columnWidthBySourceRef.current = {
       ...columnWidthBySourceRef.current,
-      [sourceKey]: activeColumnWidthMap
+      [activeSource]: activeColumnWidthMap
     };
 
     if (columnWidthPersistTimeoutRef.current !== null) {
@@ -804,16 +801,17 @@ export function useMatrixColumnWidths({
 
       saveColumnWidthBySource(columnWidthBySourceRef.current);
     }, COLUMN_WIDTH_STORAGE_DEBOUNCE_MS);
-  }, [activeColumnWidthMap, activeSourceRef, columnWidthBySourceRef, columnWidthPersistTimeoutRef, isColumnWidthLoaded]);
+  }, [activeColumnWidthMap, activeSource, columnWidthBySourceRef, columnWidthPersistTimeoutRef, isColumnWidthLoaded]);
 
   useEffect(() => {
     return () => {
       if (columnWidthPersistTimeoutRef.current !== null) {
         window.clearTimeout(columnWidthPersistTimeoutRef.current);
         columnWidthPersistTimeoutRef.current = null;
+        saveColumnWidthBySource(columnWidthBySourceRef.current);
       }
     };
-  }, [columnWidthPersistTimeoutRef]);
+  }, [columnWidthBySourceRef, columnWidthPersistTimeoutRef]);
 
   const categoryColumnWidth = useMemo(
     () => buildCategoryColumnWidth(activeColumnWidthMap),

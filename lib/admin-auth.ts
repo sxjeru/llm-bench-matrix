@@ -19,10 +19,13 @@ const LOGIN_GUARD_MAX_CLIENTS = 200;
 const ADMIN_SESSION_MAX_COUNT = 500;
 
 const PBKDF2_ITERATIONS = 100_000;
+const PBKDF2_MAX_ITERATIONS = 1_000_000;
 const PBKDF2_HASH_ALGORITHM = "SHA-256";
 const PBKDF2_KEY_LENGTH_BITS = 256;
 const PBKDF2_SALT_BYTES = 16;
 const SESSION_TOKEN_BYTES = 32;
+const EVEN_HEX_REGEX = /^(?:[0-9a-f]{2})+$/i;
+const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 type PasswordSource = "db" | "env";
 
@@ -145,7 +148,13 @@ async function verifyPasswordHash(password: string, storedHash: string): Promise
     const saltHex = parts[2];
     const expectedHashHex = parts[3];
 
-    if (!Number.isFinite(iterations) || iterations < 1 || !saltHex || !expectedHashHex) {
+    if (
+      !Number.isFinite(iterations)
+      || iterations < 1
+      || iterations > PBKDF2_MAX_ITERATIONS
+      || !EVEN_HEX_REGEX.test(saltHex)
+      || !EVEN_HEX_REGEX.test(expectedHashHex)
+    ) {
       return { match: false, isLegacyFormat: false };
     }
 
@@ -453,10 +462,9 @@ async function getPasswordInfo(): Promise<PasswordInfo> {
   }
 
   const fallbackPassword = getFallbackPassword();
-  const fallbackHash = await hashSessionToken(fallbackPassword);
 
   return {
-    hash: fallbackHash,
+    hash: "",
     source: "env",
     defaultPasswordInUse: fallbackPassword === DEFAULT_ADMIN_PASSWORD_FALLBACK
   };
@@ -710,7 +718,11 @@ export async function verifyLoginPassword(password: string): Promise<{
   }
 
   const fallbackPassword = getFallbackPassword();
-  const ok = password === fallbackPassword;
+  const [inputDigest, expectedDigest] = await Promise.all([
+    hashSessionToken(password),
+    hashSessionToken(fallbackPassword)
+  ]);
+  const ok = timingSafeStringEqual(inputDigest, expectedDigest);
 
   return {
     ok,
@@ -737,9 +749,118 @@ export async function persistAdminPassword(newPassword: string, updatedBy = "adm
   return newHash;
 }
 
+/**
+ * Atomically update password hash, revoke all existing sessions, and issue one new session.
+ */
+export async function rotateAdminPasswordAndCreateSession(
+  newPassword: string,
+  updatedBy = "admin"
+): Promise<string> {
+  const newHash = await hashPassword(newPassword);
+  const sessionToken = createRandomSessionToken();
+  const sessionHash = await hashSessionToken(sessionToken);
+  const now = Date.now();
+  const nowDate = new Date(now);
+  const nextSessions: AdminSessionMap = {
+    [sessionHash]: {
+      createdAt: now,
+      expiresAt: now + ADMIN_SESSION_MAX_AGE_SECONDS * 1000
+    }
+  };
+
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ADMIN_PASSWORD_SETTING_KEY}))`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ADMIN_SESSIONS_KEY}))`);
+
+    await tx
+      .insert(settings)
+      .values({
+        key: ADMIN_PASSWORD_SETTING_KEY,
+        valueJson: {
+          hash: newHash,
+          updatedAt: nowDate.toISOString()
+        },
+        note: "Admin password hash",
+        updatedBy,
+        updatedAt: nowDate
+      })
+      .onConflictDoUpdate({
+        target: settings.key,
+        set: {
+          valueJson: {
+            hash: newHash,
+            updatedAt: nowDate.toISOString()
+          },
+          note: "Admin password hash",
+          updatedBy,
+          updatedAt: nowDate
+        }
+      });
+
+    await tx
+      .insert(settings)
+      .values({
+        key: ADMIN_SESSIONS_KEY,
+        valueJson: nextSessions,
+        note: "Admin session tokens",
+        updatedBy: "admin-system",
+        updatedAt: nowDate
+      })
+      .onConflictDoUpdate({
+        target: settings.key,
+        set: {
+          valueJson: nextSessions,
+          note: "Admin session tokens",
+          updatedBy: "admin-system",
+          updatedAt: nowDate
+        }
+      });
+  });
+
+  return sessionToken;
+}
+
 // ---------------------------------------------------------------------------
-// Auth check
+// CSRF / Auth check
 // ---------------------------------------------------------------------------
+
+function resolveExpectedRequestOrigins(request: Request): Set<string> {
+  const origins = new Set<string>();
+  const url = new URL(request.url);
+  origins.add(url.origin);
+
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const host = forwardedHost || request.headers.get("host")?.trim();
+  if (host) {
+    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const proto = forwardedProto ? `${forwardedProto}:` : url.protocol;
+    try {
+      origins.add(new URL(`${proto}//${host}`).origin);
+    } catch {
+      // ignore malformed host header
+    }
+  }
+
+  return origins;
+}
+
+export function verifySameOriginRequest(request: Request): boolean {
+  if (SAFE_HTTP_METHODS.has(request.method.toUpperCase())) return true;
+
+  const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite === "cross-site") return false;
+
+  const originHeader = request.headers.get("origin")?.trim();
+  if (!originHeader) return true;
+
+  try {
+    const origin = new URL(originHeader).origin;
+    if (origin === "null") return false;
+    return resolveExpectedRequestOrigins(request).has(origin);
+  } catch {
+    return false;
+  }
+}
 
 export async function isAdminAuthorized(request: Request): Promise<boolean> {
   const authHeader = request.headers.get("authorization") || "";
@@ -761,15 +882,29 @@ export async function isAdminAuthorized(request: Request): Promise<boolean> {
 
 export async function requireAdmin(request: Request): Promise<NextResponse | null> {
   const authorized = await isAdminAuthorized(request);
-  if (authorized) return null;
-
-  return NextResponse.json(
-    { error: "Unauthorized" },
-    {
-      status: 401,
-      headers: {
-        "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0"
+  if (!authorized) {
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      {
+        status: 401,
+        headers: {
+          "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0"
+        }
       }
-    }
-  );
+    );
+  }
+
+  if (!verifySameOriginRequest(request)) {
+    return NextResponse.json(
+      { error: "Forbidden cross-origin request" },
+      {
+        status: 403,
+        headers: {
+          "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0"
+        }
+      }
+    );
+  }
+
+  return null;
 }

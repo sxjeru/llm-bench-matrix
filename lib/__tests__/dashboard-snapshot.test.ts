@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { getCacheVersions } from "@/lib/cache-versions";
 import { PUBLIC_DASHBOARD_SNAPSHOT_FORMAT_VERSION, createPublicDashboardSnapshotEtag } from "@/lib/dashboard-snapshot-cache";
 import { loadPublicDashboardSnapshot, parseExportFootnote, toPublicModelPrice } from "@/lib/dashboard-snapshot";
-import { getDashboardStats, getModelParamsRows, getPublicSnapshotRows, getSettings, getSourceOptions } from "@/lib/db/queries";
+import { getDashboardStats, getModelParamsRows, getPublicSnapshotRows, getSettingsByKeys, getSourceOptions } from "@/lib/db/queries";
 import { getModelPricingRows } from "@/lib/model-pricing";
 
 vi.mock("@/lib/cache-versions", () => ({
@@ -20,7 +20,7 @@ vi.mock("@/lib/db/queries", () => ({
   })),
   getSourceOptions: vi.fn(async () => []),
   getModelParamsRows: vi.fn(async () => []),
-  getSettings: vi.fn(async () => ({}))
+  getSettingsByKeys: vi.fn(async () => ({}))
 }));
 
 vi.mock("@/lib/model-pricing", () => ({
@@ -110,7 +110,7 @@ describe("loadPublicDashboardSnapshot", () => {
     vi.mocked(getSourceOptions).mockClear();
     vi.mocked(getModelParamsRows).mockClear();
     vi.mocked(getModelPricingRows).mockClear();
-    vi.mocked(getSettings).mockClear();
+    vi.mocked(getSettingsByKeys).mockClear();
     vi.mocked(getCacheVersions).mockResolvedValue({ dashboard: "dashboard-version", pricing: "pricing-version", settings: "settings-version", admin_entities: "admin-version" });
   });
 
@@ -126,7 +126,7 @@ describe("loadPublicDashboardSnapshot", () => {
   });
 
   test("把 AA 导入配置里的版本历史投影为前端切分点，并过滤非法时间", async () => {
-    vi.mocked(getSettings).mockResolvedValueOnce({
+    vi.mocked(getSettingsByKeys).mockResolvedValueOnce({
       "external_import:artificial-analysis": {
         selectedMetrics: [],
         metricOverrides: {},
@@ -151,7 +151,7 @@ describe("loadPublicDashboardSnapshot", () => {
   });
 
   test("AA 配置存在但没有版本历史时不下发该字段，老配置仍用冷启动种子", async () => {
-    vi.mocked(getSettings).mockResolvedValueOnce({
+    vi.mocked(getSettingsByKeys).mockResolvedValueOnce({
       "external_import:artificial-analysis": { selectedMetrics: [], metricOverrides: {} }
     });
 

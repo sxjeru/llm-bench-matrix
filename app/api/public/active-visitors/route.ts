@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { logApiEvent, withApiLogging } from "@/lib/api-logging";
 import { createWarningThrottle } from "@/lib/log-throttle";
+import { createRateLimiter, getRateLimitKey } from "@/lib/rate-limit";
 import { fetchUmamiActiveVisitors, getUmamiActiveConfig } from "@/lib/umami-active-server";
 import {
   ACTIVE_VISITORS_CACHE_HEADERS,
@@ -12,12 +13,27 @@ import {
 export const dynamic = "force-dynamic";
 
 const shouldLogFallbackWarning = createWarningThrottle();
+const limiter = createRateLimiter(60, 60_000);
 
 export function GET(request: Request) {
   return withApiLogging(request, "api.public.active_visitors", () => handleActiveVisitorsRequest(request));
 }
 
 async function handleActiveVisitorsRequest(request: Request) {
+  const rateLimit = limiter.check(getRateLimitKey(request));
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests" },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(Math.ceil(rateLimit.retryAfterMs / 1000))
+        }
+      }
+    );
+  }
+
   // If env not provided, return null without errors
   if (!getUmamiActiveConfig()) {
     return NextResponse.json(

@@ -186,6 +186,7 @@ type RowRenderMetrics = {
   secondaryComparableTop: number | null;
   secondaryComparableSecond: number | null;
   sourceDeltaAbsP90: number | null;
+  sourceDeltaRawByModel: Map<string, number> | null;
   compareAbsEffectiveDeltaP90: number | null;
 };
 
@@ -196,6 +197,7 @@ const EMPTY_ROW_RENDER_METRICS: RowRenderMetrics = {
   secondaryComparableTop: null,
   secondaryComparableSecond: null,
   sourceDeltaAbsP90: null,
+  sourceDeltaRawByModel: null,
   compareAbsEffectiveDeltaP90: null
 };
 
@@ -506,7 +508,10 @@ export function BenchmarkMatrix({
   const displaySourceValuesInCells = showSourceValues && hasSourceData && activeSource !== SOURCE_ALL;
   const sourceValueMode: SourceValueMode = showSourceValueMax ? "max" : "latest";
   const displaySourceValueDeltasInCells = displaySourceValuesInCells && showSourceValueDeltas;
-  const hasPriceData = modelPrices.some(hasPublicModelPriceCost);
+  const hasPriceData = useMemo(
+    () => modelPrices.some(hasPublicModelPriceCost),
+    [modelPrices]
+  );
   const effectiveShowPriceRows = showPriceRows && hasPriceData;
   const hasParamsData = modelParams.length > 0;
   const effectiveShowParamsRows = showParamsRows && hasParamsData;
@@ -1456,15 +1461,21 @@ export function BenchmarkMatrix({
         const payload = (await response.json()) as { entries?: MatrixCellEntry[] };
         const entries = Array.isArray(payload.entries) ? payload.entries : [];
         if (!controller.signal.aborted) {
-          setRemoteTrendCache((prev) => ({
-            ...prev,
-            [activeLazyRecordId]: {
+          setRemoteTrendCache((prev) => {
+            const next: typeof prev = {};
+            for (const [id, entry] of Object.entries(prev)) {
+              if (entry.rowsRef === rows && entry.allRowsRef === allRows) {
+                next[Number(id)] = entry;
+              }
+            }
+            next[activeLazyRecordId] = {
               entries,
               rowsRef: rows,
               allRowsRef: allRows,
               historyCount: activeLazyHistoryCount
-            }
-          }));
+            };
+            return next;
+          });
           setRemoteTrendError((prev) => (prev?.recordId === activeLazyRecordId ? null : prev));
         }
       })
@@ -1565,7 +1576,6 @@ export function BenchmarkMatrix({
     sourceValueMode,
     displaySourceValueDeltasInCells,
     activeSource,
-    activeSourceRef,
     activeColumnWidthMap,
     setActiveColumnWidthMap,
     columnWidthBySourceRef,
@@ -1665,6 +1675,7 @@ export function BenchmarkMatrix({
       const primaryComparableValues: number[] = [];
       const secondaryComparableValues: number[] = [];
       const sourceDeltaAbsValues: number[] = [];
+      const sourceDeltaRawByModel = displaySourceValueDeltasInCells ? new Map<string, number>() : null;
       const compareAbsEffectiveDeltaValues: number[] = [];
 
       const baselineValueNum = compareBaselineModelName
@@ -1703,6 +1714,7 @@ export function BenchmarkMatrix({
             { benchmarkName: matrixRow.benchmark, benchmarkType: matrixRow.category }
           );
           if (deltaRaw !== null) {
+            sourceDeltaRawByModel?.set(modelName, deltaRaw);
             const deltaAbs = Math.abs(deltaRaw);
             if (Number.isFinite(deltaAbs)) {
               sourceDeltaAbsValues.push(deltaAbs);
@@ -1741,6 +1753,7 @@ export function BenchmarkMatrix({
               Number.EPSILON
             )
           : null,
+        sourceDeltaRawByModel,
         compareAbsEffectiveDeltaP90: compareAbsEffectiveDeltaValues.length > 0
           ? Math.max(
               getSortedQuantile(compareAbsEffectiveDeltaValues.sort((a, b) => a - b), 0.9),
@@ -2496,6 +2509,7 @@ export function BenchmarkMatrix({
                 secondaryComparableTop,
                 secondaryComparableSecond,
                 sourceDeltaAbsP90,
+                sourceDeltaRawByModel,
                 compareAbsEffectiveDeltaP90
               } = rowRenderMetricsByKey.get(rowKey) ?? EMPTY_ROW_RENDER_METRICS;
               // 合成行可以只做展示不进总评，此时把行名压暗以示区分
@@ -2687,10 +2701,7 @@ export function BenchmarkMatrix({
                       ? getSourceValueDisplayItem(uniqueEntries, activeSource, matrixRow.higherIsBetter, sourceValueMode)
                       : null;
                     const sourceValueDeltaRaw = displaySourceValueDeltasInCells && cell?.hasMeaningfulMultipleValues
-                      ? getSourceValueDeltaRaw(cell.allEntries, activeSource, matrixRow.higherIsBetter, sourceValueMode, {
-                        benchmarkName: matrixRow.benchmark,
-                        benchmarkType: matrixRow.category
-                      })
+                      ? (sourceDeltaRawByModel?.get(model.modelName) ?? null)
                       : null;
                     const shouldRenderSourceValues = Boolean(sourceValueItem);
                     // 展示 source 原值时，tooltip 收敛到当前 source 的记录，与单元格里的取值范围一致

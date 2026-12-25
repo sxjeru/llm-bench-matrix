@@ -13,33 +13,35 @@
   --success: #65d48f;
 }
 
-* {
-  box-sizing: border-box;
-}
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
 
-html {
-  overflow-y: scroll;
-}
+  html {
+    overflow-y: scroll;
+  }
 
-html,
-body {
-  margin: 0;
-  padding: 0;
-  min-height: 100%;
-  background: linear-gradient(180deg, #0b1020 0%, #0a1226 100%);
-  color: var(--text);
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
-}
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    background: linear-gradient(180deg, #0b1020 0%, #0a1226 100%);
+    color: var(--text);
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+  }
 
-body {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
+  body {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
 
-a {
-  color: inherit;
-  text-decoration: none;
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
 }
 
 .container {
@@ -335,8 +337,7 @@ a {
   background: linear-gradient(180deg, rgba(118, 145, 197, 0.2), rgba(118, 145, 197, 0.75), rgba(118, 145, 197, 0.2));
 }
 
-.site-footnote-link,
-.site-footnote-chip {
+.site-footnote-link {
   color: #b4d4ff;
   text-decoration: none;
   transition: color 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
@@ -344,24 +345,6 @@ a {
 
 .site-footnote-link:hover {
   color: #d7e7ff;
-}
-
-.site-footnote-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(127, 181, 255, 0.38);
-  background: rgba(93, 167, 255, 0.12);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.site-footnote-chip:hover {
-  color: #e7f1ff;
-  border-color: rgba(147, 198, 255, 0.6);
-  background: rgba(93, 167, 255, 0.2);
 }
 
 .footnote-heart {
@@ -481,11 +464,6 @@ a {
   color: #f8fafc;
 }
 
-.home-metric-sub {
-  font-size: 14px;
-  color: #9fb0d1;
-}
-
 .home-metric-card.tone-gold {
   --card-glow: rgba(255, 188, 44, 0.34);
   border-color: rgba(255, 188, 44, 0.55);
@@ -526,10 +504,12 @@ a {
   color: #c597ff;
 }
 
-h1,
-h2,
-h3 {
-  margin: 0 0 12px;
+@layer base {
+  h1,
+  h2,
+  h3 {
+    margin: 0 0 12px;
+  }
 }
 
 .subtitle {
@@ -537,26 +517,7 @@ h3 {
   margin-bottom: 16px;
 }
 
-.legacy-grid {
-  display: grid;
-  grid-template-columns: repeat(12, 1fr);
-  gap: 14px;
-}
-
-.legacy-grid > .legacy-col-6 {
-  grid-column: span 6;
-}
-
-.legacy-grid > .legacy-col-12 {
-  grid-column: span 12;
-}
-
 @media (max-width: 900px) {
-  .legacy-grid > .legacy-col-6,
-  .legacy-grid > .legacy-col-12 {
-    grid-column: span 12;
-  }
-
   .home-metrics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -583,31 +544,30 @@ h3 {
   }
 }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
+@layer base {
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
 
-th,
-td {
-  border-bottom: 1px solid #2a3658;
-  text-align: left;
-  padding: 10px 8px;
-  font-size: 13px;
-}
+  th,
+  td {
+    border-bottom: 1px solid #2a3658;
+    text-align: left;
+    padding: 10px 8px;
+    font-size: 13px;
+  }
 
-th {
-  color: #c8d2e8;
-  font-weight: 600;
-}
+  th {
+    color: #c8d2e8;
+    font-weight: 600;
+    position: relative;
+    overflow: visible;
+  }
 
-th {
-  position: relative;
-  overflow: visible;
-}
-
-td {
-  color: #e7ebf7;
+  td {
+    color: #e7ebf7;
+  }
 }
 
 .column-resize-handle {
@@ -657,66 +617,70 @@ body.column-resizing * {
   user-select: none !important;
 }
 
-/* 徽章系统全局适配：兼容 DaisyUI 变量与旧版手写徽章，彻底解决未分层样式导致的对比度覆盖问题 */
-.badge {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--badge-color, #355086);
-  border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 12px;
-  color: var(--badge-fg, #c8dcff);
+@layer components {
+  /* 徽章系统全局适配：兼容 DaisyUI 变量与旧版手写徽章，避免覆盖工具类 */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--badge-color, #355086);
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-size: 12px;
+    color: var(--badge-fg, #c8dcff);
+  }
+
+  /* 亮底实心徽章：使用深色字与透明边框，确保对比度充足 */
+  .badge.badge-warning:not(.badge-outline):not(.badge-soft) {
+    color: var(--color-warning-content, #422006);
+    font-weight: 600;
+    border-color: transparent;
+  }
+
+  .badge.badge-success:not(.badge-outline):not(.badge-soft) {
+    color: var(--color-success-content, #052e16);
+    font-weight: 600;
+    border-color: transparent;
+  }
+
+  .badge.badge-info:not(.badge-outline):not(.badge-soft) {
+    color: var(--color-info-content, #041c2c);
+    font-weight: 600;
+    border-color: transparent;
+  }
+
+  .badge.badge-error:not(.badge-outline):not(.badge-soft) {
+    color: var(--color-error-content, #450a0a);
+    font-weight: 600;
+    border-color: transparent;
+  }
+
+  /* outline 描边徽章：统一继承自身主题强调色与边框 */
+  .badge.badge-outline {
+    color: var(--badge-color, currentColor);
+    border-color: currentColor;
+    background-color: transparent;
+  }
+
+  /* soft 柔光徽章：自动根据主题强调色渲染微透背景与清晰字体 */
+  .badge.badge-soft {
+    color: var(--badge-color, var(--color-base-content));
+    border-color: color-mix(in oklab, var(--badge-color, var(--color-base-content)) 20%, transparent);
+    background-color: color-mix(in oklab, var(--badge-color, var(--color-base-content)) 14%, transparent);
+  }
 }
 
-/* 亮底实心徽章：使用深色字与透明边框，彻底避免被全局默认浅色覆盖导致对比度严重不足 */
-.badge.badge-warning:not(.badge-outline):not(.badge-soft) {
-  color: var(--color-warning-content, #422006);
-  font-weight: 600;
-  border-color: transparent;
-}
+@layer base {
+  /* 深色主题下原生 option 默认白底，后台 select 展开后会看不清 */
+  select option,
+  select optgroup {
+    background-color: #141b2d;
+    color: var(--text);
+  }
 
-.badge.badge-success:not(.badge-outline):not(.badge-soft) {
-  color: var(--color-success-content, #052e16);
-  font-weight: 600;
-  border-color: transparent;
-}
-
-.badge.badge-info:not(.badge-outline):not(.badge-soft) {
-  color: var(--color-info-content, #041c2c);
-  font-weight: 600;
-  border-color: transparent;
-}
-
-.badge.badge-error:not(.badge-outline):not(.badge-soft) {
-  color: var(--color-error-content, #450a0a);
-  font-weight: 600;
-  border-color: transparent;
-}
-
-/* outline 描边徽章：统一继承自身主题强调色与边框，避免被全局未分层样式冲刷 */
-.badge.badge-outline {
-  color: var(--badge-color, currentColor);
-  border-color: currentColor;
-  background-color: transparent;
-}
-
-/* soft 柔光徽章：自动根据主题强调色渲染微透背景与清晰字体 */
-.badge.badge-soft {
-  color: var(--badge-color, var(--color-base-content));
-  border-color: color-mix(in oklab, var(--badge-color, var(--color-base-content)) 20%, transparent);
-  background-color: color-mix(in oklab, var(--badge-color, var(--color-base-content)) 14%, transparent);
-}
-
-/* 深色主题下原生 option 默认白底，后台 select 展开后会看不清 */
-select option,
-select optgroup {
-  background-color: #141b2d;
-  color: var(--text);
-}
-
-/* 默认给所有未禁用的原生 button 提供指针光标（Tailwind v4 preflight 默认将其重置为 default） */
-button:not(:disabled) {
-  cursor: pointer;
+  /* 默认给所有未禁用的原生 button 提供指针光标（Tailwind v4 preflight 默认将其重置为 default） */
+  button:not(:disabled) {
+    cursor: pointer;
+  }
 }
 
 .notice {
@@ -777,9 +741,14 @@ button:not(:disabled) {
 
 /* 矩阵单元格 tooltip 的记录列表：细滚动条，既不遮挡内容又能明确「可滚动」 */
 .matrix-cell-tooltip-list {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   overscroll-behavior: contain;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .matrix-cell-tooltip-list {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+  }
 }
 
 .matrix-cell-tooltip-list::-webkit-scrollbar {
@@ -843,11 +812,6 @@ mark.matrix-search-highlight {
   font-weight: 700;
   color: #d8e6ff;
   letter-spacing: 0.01em;
-}
-
-.heatmap-panel-subtitle {
-  font-size: 12px;
-  color: #95a8cd;
 }
 
 .heatmap-panel-actions {
@@ -1017,11 +981,11 @@ input.heatmap-alpha-range::-moz-range-track {
     width: 100%;
     justify-content: space-between;
   }
-}
 
   .heatmap-alpha-inline > span:first-child {
     white-space: nowrap;
   }
+}
 
 /* ===== 顶栏页面导航 ===== */
 
@@ -1312,20 +1276,6 @@ input.heatmap-alpha-range::-moz-range-track {
 .scatter-combobox-empty {
   padding: 10px 9px;
   font-size: 12px;
-  color: var(--subtext);
-  text-align: center;
-}
-
-.scatter-combobox-hint {
-  /* 列表超过 max-height 时固定在底部，保证用户始终看得到「可搜索全部指标」 */
-  position: sticky;
-  bottom: -4px;
-  z-index: 1;
-  margin: 4px -4px -4px;
-  padding: 8px 13px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-  background: rgba(13, 20, 37, 0.98);
-  font-size: 11px;
   color: var(--subtext);
   text-align: center;
 }
@@ -2019,11 +1969,6 @@ input.heatmap-alpha-range::-moz-range-track {
 
 .scatter-note-toggle {
   cursor: pointer;
-}
-
-.scatter-note-hint {
-  opacity: 0.6;
-  border-style: dashed;
 }
 
 /* 全屏：整页铺满视口，卡片吃掉外边距 */

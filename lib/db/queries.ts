@@ -545,7 +545,12 @@ export async function getDashboardStats(
       versionProbeTtlMs: CACHE_VERSION_PROBE_TTL_MS,
       staleIfErrorMs: CACHE_STALE_IF_ERROR_MS,
       getVersion: getDashboardCacheVersion,
-      loader: () => loadDashboardStats(normalizedSourceFilter),
+      loader: async (version) => {
+        const stats = await loadDashboardStats(normalizedSourceFilter);
+        const current = await getCacheVersions({ fresh: true });
+        if (current.dashboard !== version) throw new CacheVersionChangedError(current);
+        return stats;
+      },
       forceVersion
     }
   );

@@ -14,7 +14,7 @@ import { ADMIN_COOKIE_NAME, ADMIN_SESSION_MAX_AGE_SECONDS } from "../../../../li
 import { verifyTurnstileToken } from "../../../../lib/turnstile";
 
 const loginSchema = z.object({
-  password: z.string().min(1, "请输入密码"),
+  password: z.string().min(1, "请输入密码").max(1024, "密码长度超出限制"),
   turnstileToken: z
     .string()
     .trim()

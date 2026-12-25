@@ -2,17 +2,19 @@ import { withApiLogging } from "@/lib/api-logging";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
-  createAdminSessionToken,
-  invalidateAllAdminSessions,
-  persistAdminPassword,
+  getLoginClientKey,
   requireAdmin,
+  rotateAdminPasswordAndCreateSession,
   verifyLoginPassword
 } from "../../../../lib/admin-auth";
 import { ADMIN_COOKIE_NAME, ADMIN_SESSION_MAX_AGE_SECONDS } from "../../../../lib/admin-constants";
+import { createRateLimiter } from "@/lib/rate-limit";
+
+const changePasswordLimiter = createRateLimiter(10, 60_000);
 
 const schema = z.object({
-  oldPassword: z.string().min(1),
-  newPassword: z.string().min(8)
+  oldPassword: z.string().min(1).max(1024),
+  newPassword: z.string().min(8).max(1024)
 });
 
 export function POST(request: Request) {
@@ -22,6 +24,19 @@ export function POST(request: Request) {
 async function handlePOST(request: Request) {
   const denied = await requireAdmin(request);
   if (denied) return denied;
+
+  const rateLimit = changePasswordLimiter.check(getLoginClientKey(request));
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: "操作过于频繁，请稍后再试" },
+      {
+        status: 429,
+        headers: {
+          "Retry-After": String(Math.ceil(rateLimit.retryAfterMs / 1000))
+        }
+      }
+    );
+  }
 
   const body = await request.json().catch(() => null);
   const parsed = schema.safeParse(body);
@@ -39,9 +54,7 @@ async function handlePOST(request: Request) {
     return NextResponse.json({ error: "旧密码错误" }, { status: 401 });
   }
 
-  await persistAdminPassword(parsed.data.newPassword, "admin");
-  await invalidateAllAdminSessions();
-  const sessionToken = await createAdminSessionToken();
+  const sessionToken = await rotateAdminPasswordAndCreateSession(parsed.data.newPassword, "admin");
 
   const response = NextResponse.json({ ok: true });
   response.cookies.set({

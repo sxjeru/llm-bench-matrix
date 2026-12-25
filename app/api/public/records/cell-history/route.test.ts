@@ -126,4 +126,12 @@ describe("GET /api/public/records/cell-history", () => {
     expect(response.headers.get("ETag")).toBe('"cell-history:dash-v2:20"');
     expect(response.headers.get("X-Dashboard-Version")).toBe("dash-v2");
   });
+
+  test("recordId 超出 Postgres int4 范围时返回 400", async () => {
+    const response = await GET(
+      new Request("https://example.com/api/public/records/cell-history?recordId=2147483648")
+    );
+    expect(response.status).toBe(400);
+    expect(getCellHistoryByRecordId).not.toHaveBeenCalled();
+  });
 });
