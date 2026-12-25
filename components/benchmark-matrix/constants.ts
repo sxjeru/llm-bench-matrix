@@ -99,7 +99,7 @@ export const HEATMAP_PRESETS = {
 } as const;
 
 export const DEFAULT_HEATMAP_PRESET_KEY = "classic" as const;
-export const DEFAULT_HEATMAP_ALPHA = 0.55;
+export const DEFAULT_HEATMAP_ALPHA = 0.63;
 export const MIN_HEATMAP_ALPHA = 0.24;
 export const MAX_HEATMAP_ALPHA = 0.92;
 
