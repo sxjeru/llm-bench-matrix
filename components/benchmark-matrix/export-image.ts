@@ -299,11 +299,11 @@ export function resolveCaptureDimensions(element: HTMLElement): { width: number;
   const table = element.querySelector("table") as HTMLElement | null;
 
   const widthSource = table
-    ? Math.max(table.scrollWidth || 0, table.clientWidth || 0)
+    ? (table.offsetWidth || table.clientWidth || table.scrollWidth || 0)
     : Math.max(element.scrollWidth || 0, element.clientWidth || 0);
 
   let heightSource = table
-    ? Math.max(table.scrollHeight || 0, table.clientHeight || 0)
+    ? (table.offsetHeight || table.clientHeight || table.scrollHeight || 0)
     : Math.max(element.scrollHeight || 0, element.clientHeight || 0);
 
   const footnoteEl = element.querySelector("[data-export-footnote-element]") as HTMLElement | null;
@@ -356,8 +356,20 @@ export async function renderElementToImageBlob(
   const html2canvas = await loadHtml2Canvas();
 
   const { width, height } = resolveCaptureDimensions(element);
-  const captureBottomPadding = 4;
-  const captureHeight = height + captureBottomPadding;
+  const hasTable = Boolean(element.querySelector("table"));
+  const computedStyle = typeof window !== "undefined" ? window.getComputedStyle(element) : null;
+  const isBorderBox = computedStyle?.boxSizing === "border-box";
+  const borderX = isBorderBox
+    ? (parseFloat(computedStyle?.borderLeftWidth || "0") || 0) + (parseFloat(computedStyle?.borderRightWidth || "0") || 0)
+    : 0;
+  const borderY = isBorderBox
+    ? (parseFloat(computedStyle?.borderTopWidth || "0") || 0) + (parseFloat(computedStyle?.borderBottomWidth || "0") || 0)
+    : 0;
+  // 表格切换为 border-collapse: separate 后，总评行的 border-top 不再与上一行 border-bottom 折叠，
+  // 预留 1px 避免末行边框被裁切，同时避免旧版 4px 在脚注/末行下方留下明显空隙。
+  const captureBottomPadding = hasTable ? 1 : 4;
+  const captureWidth = Math.max(1, Math.round(width + borderX));
+  const captureHeight = Math.max(1, Math.round(height + borderY + captureBottomPadding));
   const captureAttr = "data-h2c-export-root";
 
   element.setAttribute(captureAttr, "1");
@@ -373,9 +385,9 @@ export async function renderElementToImageBlob(
         logging: false,
         scrollX: 0,
         scrollY: 0,
-        width,
+        width: captureWidth,
         height: captureHeight,
-        windowWidth: width,
+        windowWidth: captureWidth,
         windowHeight: captureHeight,
         onclone: (clonedDoc: Document) => {
           const clonedRoot = clonedDoc.querySelector(`[${captureAttr}="1"]`) as HTMLElement | null;
@@ -384,11 +396,11 @@ export async function renderElementToImageBlob(
           clonedRoot.style.overflow = "visible";
           clonedRoot.style.maxHeight = "none";
           clonedRoot.style.height = `${captureHeight}px`;
-          clonedRoot.style.width = `${width}px`;
+          clonedRoot.style.width = `${captureWidth}px`;
 
           const clonedTable = clonedRoot.querySelector("table") as HTMLTableElement | null;
           if (clonedTable) {
-            clonedTable.style.minWidth = `${width}px`;
+            // 保持表格自然 max-content 宽度，避免强制拉伸导致表头换行与 ::after 伪元素偏移
             clonedTable.style.borderCollapse = "separate";
             clonedTable.style.borderSpacing = "0";
 

@@ -656,6 +656,25 @@ describe("BenchmarkMatrix 跨页签模型覆盖", () => {
     expect(__resolveCaptureDimensionsForTest(container)).toEqual({ width: 640, height: 260 });
   });
 
+  test("导出尺寸优先取表格自身布局尺寸，忽略溢出列宽拖拽柄造成的 scrollWidth 膨胀", () => {
+    const container = document.createElement("div");
+    const table = document.createElement("table");
+    const footnote = document.createElement("div");
+    footnote.setAttribute("data-export-footnote-element", "true");
+    container.appendChild(table);
+    container.appendChild(footnote);
+
+    Object.defineProperty(table, "offsetWidth", { value: 910, configurable: true });
+    Object.defineProperty(table, "clientWidth", { value: 910, configurable: true });
+    Object.defineProperty(table, "scrollWidth", { value: 915, configurable: true });
+    Object.defineProperty(table, "offsetHeight", { value: 667, configurable: true });
+    Object.defineProperty(table, "clientHeight", { value: 667, configurable: true });
+    Object.defineProperty(table, "scrollHeight", { value: 680, configurable: true });
+    Object.defineProperty(footnote, "offsetHeight", { value: 22, configurable: true });
+
+    expect(__resolveCaptureDimensionsForTest(container)).toEqual({ width: 910, height: 689 });
+  });
+
   test("导出捕获模式保留边框高亮但改为无发光轻量线框", () => {
     const normal = __buildSourceFrameShadowsForTest({
       isMatched: true,
