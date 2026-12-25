@@ -785,9 +785,16 @@ function stripHtmlCommentsLinear(input: string): string {
   let cursor = 0;
   let depth = 0;
   let outerStart = -1;
+  // Cache next marker positions (-2 = uninitialized, -1 = not found) so each needle scans the input at most once.
+  let nextOpen = -2;
+  let nextStdClose = -2;
+  let nextBangClose = -2;
 
   while (cursor < input.length) {
-    const nextOpen = input.indexOf("<!--", cursor);
+    if (nextOpen !== -1 && nextOpen < cursor) {
+      nextOpen = input.indexOf("<!--", cursor);
+    }
+
     if (depth === 0) {
       if (nextOpen === -1) {
         result += input.slice(cursor);
@@ -800,8 +807,13 @@ function stripHtmlCommentsLinear(input: string): string {
       continue;
     }
 
-    const nextStdClose = input.indexOf("-->", cursor);
-    const nextBangClose = input.indexOf("--!>", cursor);
+    if (nextStdClose !== -1 && nextStdClose < cursor) {
+      nextStdClose = input.indexOf("-->", cursor);
+    }
+    if (nextBangClose !== -1 && nextBangClose < cursor) {
+      nextBangClose = input.indexOf("--!>", cursor);
+    }
+
     let nextClose = -1;
     let closeLen = 0;
     if (nextStdClose !== -1 && (nextBangClose === -1 || nextStdClose < nextBangClose)) {
@@ -820,6 +832,8 @@ function stripHtmlCommentsLinear(input: string): string {
 
     if (nextClose === -1) {
       result += input.slice(outerStart);
+      outerStart = -1;
+      depth = 0;
       break;
     }
 
@@ -828,6 +842,10 @@ function stripHtmlCommentsLinear(input: string): string {
     if (depth === 0) {
       outerStart = -1;
     }
+  }
+
+  if (depth > 0 && outerStart !== -1) {
+    result += input.slice(outerStart);
   }
 
   return result;

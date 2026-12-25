@@ -119,7 +119,7 @@ describe("source-meta", () => {
     expect(formatSourceShortTime(ref - 20 * 60_000, ref)).toBe("20分钟前");
     expect(formatSourceShortTime(ref - 3 * 3_600_000, ref)).toBe("3小时前");
     expect(formatSourceShortTime(ref - 4 * 86_400_000, ref)).toBe("4天前");
-    expect(formatSourceShortTime(Date.parse("2025-12-01T00:00:00.000Z"), ref)).toBe("2025-12-01");
+    expect(formatSourceShortTime(new Date(2025, 11, 1).getTime(), ref)).toBe("2025-12-01");
   });
 
   test("buildSourceTimeBuckets 按时间段分桶并跳过空桶与 All", () => {
