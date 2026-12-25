@@ -751,6 +751,22 @@ describe("paper-table 文本解析", () => {
     const unclosedComment = "<table><!-- unclosed tr><td>val</td>";
     expect(sanitizeHtmlTableForImportForTest(unclosedComment)).toBe("<table><!-- unclosed tr><td>val</td>");
 
+    // 末尾恰好截断的未闭合注释同样保留原文
+    expect(sanitizeHtmlTableForImportForTest("<table><!--")).toBe("<table><!--");
+    expect(sanitizeHtmlTableForImportForTest("<table><!--<!--")).toBe("<table><!--<!--");
+    expect(sanitizeHtmlTableForImportForTest("<table><!--a<!--b-->")).toBe("<table><!--a<!--b-->");
+    expect(sanitizeHtmlTableForImportForTest("<!--a-->b<!--")).toBe("b<!--");
+
+    // 混合 --> 与 --!> 注释以及嵌套注释
+    expect(sanitizeHtmlTableForImportForTest("<!--a-->x<!--b--!>y<!--c<!--d--!>e-->z")).toBe("xyz");
+    expect(sanitizeHtmlTableForImportForTest("<!-->")).toBe("<!-->");
+    expect(sanitizeHtmlTableForImportForTest("<!--->")).toBe("<!--->");
+
+    // 大量连续注释保持线性处理且结果正确
+    expect(sanitizeHtmlTableForImportForTest(`${"<!--a-->".repeat(10000)}<td>1</td>`)).toBe("<td>1</td>");
+    expect(sanitizeHtmlTableForImportForTest(`${"<!--a--!>".repeat(10000)}<td>2</td>`)).toBe("<td>2</td>");
+    expect(sanitizeHtmlTableForImportForTest(`${"<!--".repeat(5000)}`)).toBe("<!--".repeat(5000));
+
     // 注释与评测注释元素嵌套并存
     const complexNested = '<td><div class="score-capability"><!-- comment inside -->text</div><!-- comment outside --></td>';
     expect(sanitizeHtmlTableForImportForTest(complexNested)).toBe("<td></td>");

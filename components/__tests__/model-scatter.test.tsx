@@ -1,3 +1,4 @@
+import { Activity } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { renderReady } from "@/tests/flush-microtasks";
 import { describe, expect, test, vi, beforeEach } from "vitest";
@@ -18,6 +19,7 @@ import {
   SCATTER_CHART_MARGIN,
   SCATTER_CURSOR_STROKE,
   SCATTER_DIMMED_OPACITY,
+  SCATTER_LABEL_MODE_STORAGE_KEY,
   SCATTER_PARETO_STORAGE_KEY,
   SCATTER_X_AXIS_HEIGHT,
   SCATTER_Y_AXIS_WIDTH
@@ -657,6 +659,52 @@ describe("ModelScatter", () => {
     const { container } = await renderScatter();
 
     expect(axisLabel(container, "x")).toBe("Output Price");
+  });
+
+  test("Activity 保活切回且 URL 带新参数时重新水合并保留新 URL", async () => {
+    const replaceStateSpy = vi.spyOn(window.history, "replaceState");
+    window.history.replaceState(null, "", "/scatter?x=price-output&y=params");
+    mockSearchParams = new URLSearchParams("x=price-output&y=params");
+
+    const renderWrapped = (mode: "visible" | "hidden", urlSyncEnabled: boolean) => (
+      <Activity mode={mode}>
+        <ModelScatter
+          rows={rows}
+          modelPrices={modelPrices}
+          modelParams={modelParams}
+          urlSyncEnabled={urlSyncEnabled}
+        />
+      </Activity>
+    );
+
+    const { container, rerender } = await renderReady(renderWrapped("visible", true));
+    expect(axisLabel(container, "x")).toBe("Output Price");
+    expect(axisLabel(container, "y")).toBe("Params");
+
+    replaceStateSpy.mockClear();
+
+    // 切离散点页（Activity 隐藏）
+    await act(async () => {
+      rerender(renderWrapped("hidden", false));
+    });
+
+    // 带新参数切回散点页
+    window.history.replaceState(null, "", "/scatter?x=params&y=price-output");
+    replaceStateSpy.mockClear();
+    mockSearchParams = new URLSearchParams("x=params&y=price-output");
+
+    await act(async () => {
+      rerender(renderWrapped("visible", true));
+    });
+
+    expect(axisLabel(container, "x")).toBe("Params");
+    expect(axisLabel(container, "y")).toBe("Output Price");
+    expect(replaceStateSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "",
+      expect.stringContaining("x=price-output&y=params")
+    );
+    replaceStateSpy.mockRestore();
   });
 
   test("URL 中不存在或不属于当前指标的快照 ID 会被自动清理", async () => {
@@ -2473,5 +2521,77 @@ describe("散点投影", () => {
       expect(projected.cx).toBeCloseTo(renderedPositions[index]!.cx, 1);
       expect(projected.cy).toBeCloseTo(renderedPositions[index]!.cy, 1);
     });
+  });
+
+  test("dataset.points 引用变化但可见模型集合不变时仍会重新通知父组件", () => {
+    const onVisiblePointsChange = vi.fn();
+    const { rerender } = render(
+      <ScatterCanvas
+        {...canvasProps}
+        labelMode="none"
+        hiddenModelNames={new Set([dataset.points[0]!.modelName])}
+        onVisiblePointsChange={onVisiblePointsChange}
+      />
+    );
+
+    expect(onVisiblePointsChange).toHaveBeenCalledTimes(1);
+    const clonedDataset = {
+      ...dataset,
+      points: dataset.points.map((point) => ({ ...point }))
+    };
+
+    rerender(
+      <ScatterCanvas
+        {...canvasProps}
+        dataset={clonedDataset}
+        labelMode="none"
+        hiddenModelNames={new Set([dataset.points[0]!.modelName])}
+        onVisiblePointsChange={onVisiblePointsChange}
+      />
+    );
+
+    expect(onVisiblePointsChange).toHaveBeenCalledTimes(2);
+    const lastEmitted = onVisiblePointsChange.mock.calls[1]![0] as typeof dataset.points;
+    expect(lastEmitted.some((point) => point.modelName === dataset.points[0]!.modelName)).toBe(false);
+  });
+});
+
+describe("URL 重新水合与本地偏好保存", () => {
+  test("可见态查询串变化重新水合后仍保存本地偏好，并清理 URL 省略的快照与来源", async () => {
+    const replaceStateSpy = vi.spyOn(window.history, "replaceState");
+    mockSearchParams = new URLSearchParams(
+      "x=params&y=price-output&source=text%3Ademo&labels=none"
+    );
+
+    const { rerender } = await renderScatter();
+    expect(window.localStorage.getItem(SCATTER_LABEL_MODE_STORAGE_KEY)).toBe("none");
+
+    replaceStateSpy.mockClear();
+    mockSearchParams = new URLSearchParams("x=price-output&y=params&labels=all");
+
+    await act(async () => {
+      rerender(
+        <ModelScatter
+          rows={rows}
+          allRows={rows}
+          sourceOptions={["text:demo"]}
+          modelPrices={modelPrices}
+          modelParams={modelParams}
+        />
+      );
+    });
+
+    expect(window.localStorage.getItem(SCATTER_LABEL_MODE_STORAGE_KEY)).toBe("all");
+    expect(replaceStateSpy).not.toHaveBeenCalled();
+
+    // 触发一次普通状态修改，验证此前 URL 中省略的 source 已被重置而不会写回
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "交换 X / Y 轴" }));
+    });
+    expect(replaceStateSpy).toHaveBeenCalled();
+    const lastUrl = String(replaceStateSpy.mock.calls.at(-1)?.[2] ?? "");
+    expect(lastUrl).not.toContain("source=");
+    expect(lastUrl).not.toContain("xt=");
+    replaceStateSpy.mockRestore();
   });
 });

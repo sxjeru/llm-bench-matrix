@@ -446,7 +446,6 @@ describe("dashboard-snapshot-store", () => {
 
     const record = await rebuildAndPersistPublicDashboardSnapshotRecord();
 
-    expect(snapshotModule.getPublicDashboardSnapshotVersions).toHaveBeenCalledWith();
     expect(snapshotModule.getPublicDashboardSnapshotVersions).toHaveBeenCalledWith({ fresh: true });
     expect(snapshotModule.loadPublicDashboardSnapshot).toHaveBeenCalledWith(VERSIONS);
     expect(record.payloadJson).not.toBe(saved.payloadJson);
@@ -454,5 +453,39 @@ describe("dashboard-snapshot-store", () => {
     expect(persist).toHaveBeenCalledTimes(1);
     await invalidateSnapshotCache();
     expect(_getInMemoryRecordForTest()).toBeNull();
+  });
+
+  test("并发到达的旧时间戳版本不会覆盖 latestVersionsKey", async () => {
+    const older = { dashboard: "1000:a", pricing: "1000:a", settings: "1000:a" };
+    const newer = { dashboard: "2000:b", pricing: "2000:b", settings: "2000:b" };
+    const newerBuild = deferred<PublicDashboardSnapshot>();
+    const olderBuild = deferred<PublicDashboardSnapshot>();
+    const newerStarted = deferred<void>();
+    const olderStarted = deferred<void>();
+
+    vi.mocked(snapshotModule.loadPublicDashboardSnapshot).mockImplementation((versions) => {
+      if (versions?.dashboard === newer.dashboard) {
+        newerStarted.resolve();
+        return newerBuild.promise;
+      }
+      olderStarted.resolve();
+      return olderBuild.promise;
+    });
+
+    const newerReq = getOrBuildPublicDashboardSnapshotRecord(newer);
+    await newerStarted.promise;
+    const olderReq = getOrBuildPublicDashboardSnapshotRecord(older);
+    await olderStarted.promise;
+
+    vi.mocked(snapshotModule.getPublicDashboardSnapshotVersions).mockResolvedValue(newer);
+    newerBuild.resolve(createSnapshot(newer, 99));
+    const newerRecord = await newerReq;
+
+    olderBuild.resolve(createSnapshot(older, 1));
+    await olderReq;
+
+    expect(_getInMemoryRecordForTest()).toBe(newerRecord);
+    expect(newerRecord.dashboardVersion).toBe(newer.dashboard);
+    expect(persist).toHaveBeenCalledTimes(1);
   });
 });

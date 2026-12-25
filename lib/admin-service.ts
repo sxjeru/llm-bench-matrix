@@ -778,29 +778,202 @@ function extractHtmlTableLeadingTypeHints(inputHtml: string): string[] {
 const HTML_ANNOTATION_ELEMENT_CLASS_REGEX =
   /\b(?:score-(?:capability|desc(?:ription)?|sub(?:title)?|note|footnote|annotation)|benchmark-(?:capability|desc(?:ription)?|note|subtitle))\b/i;
 
+const ANNOTATION_TAG_NAMES = new Set(["div", "span", "p", "small"]);
+
+function stripHtmlCommentsLinear(input: string): string {
+  let result = "";
+  let cursor = 0;
+  let depth = 0;
+  let outerStart = -1;
+  // Cache next marker positions (-2 = uninitialized, -1 = not found) so each needle scans the input at most once.
+  let nextOpen = -2;
+  let nextStdClose = -2;
+  let nextBangClose = -2;
+
+  while (cursor < input.length) {
+    if (nextOpen !== -1 && nextOpen < cursor) {
+      nextOpen = input.indexOf("<!--", cursor);
+    }
+
+    if (depth === 0) {
+      if (nextOpen === -1) {
+        result += input.slice(cursor);
+        break;
+      }
+      result += input.slice(cursor, nextOpen);
+      outerStart = nextOpen;
+      depth = 1;
+      cursor = nextOpen + 4;
+      continue;
+    }
+
+    if (nextStdClose !== -1 && nextStdClose < cursor) {
+      nextStdClose = input.indexOf("-->", cursor);
+    }
+    if (nextBangClose !== -1 && nextBangClose < cursor) {
+      nextBangClose = input.indexOf("--!>", cursor);
+    }
+
+    let nextClose = -1;
+    let closeLen = 0;
+    if (nextStdClose !== -1 && (nextBangClose === -1 || nextStdClose < nextBangClose)) {
+      nextClose = nextStdClose;
+      closeLen = 3;
+    } else if (nextBangClose !== -1) {
+      nextClose = nextBangClose;
+      closeLen = 4;
+    }
+
+    if (nextOpen !== -1 && (nextClose === -1 || nextOpen < nextClose)) {
+      depth += 1;
+      cursor = nextOpen + 4;
+      continue;
+    }
+
+    if (nextClose === -1) {
+      result += input.slice(outerStart);
+      outerStart = -1;
+      depth = 0;
+      break;
+    }
+
+    depth -= 1;
+    cursor = nextClose + closeLen;
+    if (depth === 0) {
+      outerStart = -1;
+    }
+  }
+
+  if (depth > 0 && outerStart !== -1) {
+    result += input.slice(outerStart);
+  }
+
+  return result;
+}
+
+function findTagCloseIndex(input: string, fromIndex: number): number {
+  let quote: string | null = null;
+  for (let i = fromIndex; i < input.length; i += 1) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "\"" || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ">") return i;
+  }
+  return -1;
+}
+
+function readTagToken(input: string, ltIndex: number): {
+  isClosing: boolean;
+  name: string;
+  attrs: string;
+  selfClosing: boolean;
+  endIndex: number;
+} | null {
+  let cursor = ltIndex + 1;
+  if (cursor >= input.length) return null;
+
+  let isClosing = false;
+  if (input[cursor] === "/") {
+    isClosing = true;
+    cursor += 1;
+  }
+
+  const nameStart = cursor;
+  while (cursor < input.length && /[A-Za-z0-9]/.test(input[cursor]!)) {
+    cursor += 1;
+  }
+  if (cursor === nameStart) return null;
+
+  const name = input.slice(nameStart, cursor).toLowerCase();
+  if (!ANNOTATION_TAG_NAMES.has(name)) return null;
+
+  const nextChar = input[cursor];
+  if (nextChar !== undefined && !/[\s/>]/.test(nextChar)) return null;
+
+  const gtIndex = findTagCloseIndex(input, cursor);
+  if (gtIndex === -1) return null;
+
+  const rawAttrs = input.slice(cursor, gtIndex);
+  const trimmedAttrs = rawAttrs.trimEnd();
+  const selfClosing = !isClosing && trimmedAttrs.endsWith("/");
+  const attrs = selfClosing ? trimmedAttrs.slice(0, -1) : rawAttrs;
+
+  return { isClosing, name, attrs, selfClosing, endIndex: gtIndex };
+}
+
 function sanitizeHtmlTableForImport(inputHtml: string): string {
   if (!inputHtml || typeof inputHtml !== "string") {
     return "";
   }
 
-  let current = inputHtml;
-  let prev = "";
-  while (prev !== current) {
-    prev = current;
-    while (current.includes("<!--") && /<!--(?:(?!<!--)[\s\S])*?(?:-->|--!>)/.test(current)) {
-      current = current.replace(/<!--(?:(?!<!--)[\s\S])*?(?:-->|--!>)/g, "");
-    }
-    current = current.replace(/<(div|span|p|small)\b([^>]*)>([\s\S]*?)<\/\1>/gi, (match, _tag, attrs) => {
-      const classMatch = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-      const className = classMatch ? (classMatch[1] || classMatch[2] || classMatch[3] || "") : "";
-      if (HTML_ANNOTATION_ELEMENT_CLASS_REGEX.test(className)) {
-        return "";
+  const withoutComments = stripHtmlCommentsLinear(inputHtml);
+  let output = "";
+  let cursor = 0;
+  const skipStack: string[] = [];
+
+  while (cursor < withoutComments.length) {
+    const lt = withoutComments.indexOf("<", cursor);
+    if (lt === -1) {
+      if (skipStack.length === 0) {
+        output += withoutComments.slice(cursor);
       }
-      return match;
-    });
+      break;
+    }
+
+    if (skipStack.length === 0) {
+      output += withoutComments.slice(cursor, lt);
+    }
+
+    const token = readTagToken(withoutComments, lt);
+    if (!token) {
+      if (skipStack.length === 0) {
+        output += "<";
+      }
+      cursor = lt + 1;
+      continue;
+    }
+
+    const rawTag = withoutComments.slice(lt, token.endIndex + 1);
+    cursor = token.endIndex + 1;
+
+    if (token.isClosing) {
+      if (skipStack.length > 0) {
+        const matchIndex = skipStack.lastIndexOf(token.name);
+        if (matchIndex !== -1) {
+          skipStack.length = matchIndex;
+        }
+      } else {
+        output += rawTag;
+      }
+      continue;
+    }
+
+    if (skipStack.length > 0) {
+      if (!token.selfClosing) {
+        skipStack.push(token.name);
+      }
+      continue;
+    }
+
+    const classMatch = token.attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const className = classMatch ? (classMatch[1] || classMatch[2] || classMatch[3] || "") : "";
+    if (HTML_ANNOTATION_ELEMENT_CLASS_REGEX.test(className)) {
+      if (!token.selfClosing) {
+        skipStack.push(token.name);
+      }
+      continue;
+    }
+
+    output += rawTag;
   }
 
-  return current;
+  return output;
 }
 
 async function parseHtmlTableToText(inputHtml: string): Promise<string | null> {

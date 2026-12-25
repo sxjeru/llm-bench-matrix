@@ -111,5 +111,39 @@ describe("verifyTurnstileToken", () => {
     expect(result.error).toContain("长度超出限制");
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("当配置 expectedHostname 或 expectedAction 且不匹配时拒绝", async () => {
+    process.env.TURNSTILE_SECRET_KEY = "test-secret-key";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ success: true, hostname: "evil.example", action: "other" })
+      })
+    );
+
+    const badHost = await verifyTurnstileToken({
+      token: "valid-token",
+      expectedHostname: "llm.sxjeru.top"
+    });
+    expect(badHost.success).toBe(false);
+    expect(badHost.error).toContain("来源域名不匹配");
+
+    const badAction = await verifyTurnstileToken({
+      token: "valid-token",
+      expectedHostname: "evil.example",
+      expectedAction: "admin_login"
+    });
+    expect(badAction.success).toBe(false);
+    expect(badAction.error).toContain("操作类型不匹配");
+
+    const matched = await verifyTurnstileToken({
+      token: "valid-token",
+      expectedHostname: "EVIL.EXAMPLE",
+      expectedAction: "other"
+    });
+    expect(matched).toEqual({ success: true, bypassed: false });
+  });
 });
 

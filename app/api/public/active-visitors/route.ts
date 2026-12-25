@@ -1,34 +1,39 @@
 import { NextResponse } from "next/server";
 import { logApiEvent, withApiLogging } from "@/lib/api-logging";
 import { createWarningThrottle } from "@/lib/log-throttle";
+import { createRateLimiter, getRateLimitKey } from "@/lib/rate-limit";
 import { fetchUmamiActiveVisitors, getUmamiActiveConfig } from "@/lib/umami-active-server";
+import {
+  ACTIVE_VISITORS_CACHE_HEADERS,
+  DISABLED_CACHE_HEADERS,
+  getLastKnownActiveCount,
+  setLastKnownActiveCount
+} from "./helpers";
 
 export const dynamic = "force-dynamic";
 
-let lastKnownActiveCount: number | null = null;
 const shouldLogFallbackWarning = createWarningThrottle();
-
-export const ACTIVE_VISITORS_CACHE_HEADERS = {
-  "Cache-Control": "public, max-age=30, stale-while-revalidate=60",
-  "CDN-Cache-Control": "public, s-maxage=30",
-  "Vercel-CDN-Cache-Control": "public, s-maxage=30, stale-while-revalidate=60"
-};
-
-export const DISABLED_CACHE_HEADERS = {
-  "Cache-Control": "public, max-age=300, stale-while-revalidate=86400",
-  "CDN-Cache-Control": "public, s-maxage=300",
-  "Vercel-CDN-Cache-Control": "public, s-maxage=300, stale-while-revalidate=86400"
-};
-
-export function _resetLastKnownActiveCountForTest(): void {
-  lastKnownActiveCount = null;
-}
+const limiter = createRateLimiter(60, 60_000);
 
 export function GET(request: Request) {
   return withApiLogging(request, "api.public.active_visitors", () => handleActiveVisitorsRequest(request));
 }
 
 async function handleActiveVisitorsRequest(request: Request) {
+  const rateLimit = limiter.check(getRateLimitKey(request));
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests" },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(Math.ceil(rateLimit.retryAfterMs / 1000))
+        }
+      }
+    );
+  }
+
   // If env not provided, return null without errors
   if (!getUmamiActiveConfig()) {
     return NextResponse.json(
@@ -40,7 +45,7 @@ async function handleActiveVisitorsRequest(request: Request) {
   const count = await fetchUmamiActiveVisitors(request.signal);
 
   if (count !== null) {
-    lastKnownActiveCount = count;
+    setLastKnownActiveCount(count);
     return NextResponse.json(
       { active: count, enabled: true },
       { headers: ACTIVE_VISITORS_CACHE_HEADERS }
@@ -48,6 +53,7 @@ async function handleActiveVisitorsRequest(request: Request) {
   }
 
   // Graceful fallback to last known count if transient failure
+  const lastKnownActiveCount = getLastKnownActiveCount();
   const fallbackSource = lastKnownActiveCount !== null ? "last_known" : "empty";
   if (shouldLogFallbackWarning("api.public.active_visitors.upstream_fallback", fallbackSource)) {
     logApiEvent(request, "warn", "api.public.active_visitors.upstream_fallback", {

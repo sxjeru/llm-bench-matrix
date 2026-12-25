@@ -1,7 +1,8 @@
 import { AdminConsole } from "@/components/admin-console";
 import type { TabKey } from "@/components/admin-console/types";
+import { ADMIN_EDITABLE_SETTING_KEYS } from "../../lib/admin-constants";
 import { isAdminAuthorized } from "../../lib/admin-auth";
-import { getActiveEntities, getMergedEntityRecords, getSettings, getSourceOptions } from "../../lib/db/queries";
+import { getActiveEntities, getMergedEntityRecords, getSettingsByKeys, getSourceOptions } from "../../lib/db/queries";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
@@ -23,7 +24,7 @@ export default async function AdminPage({
 
   const [{ providers, models, benchmarks }, settings, mergedRecords, sourceOptions] = await Promise.all([
     getActiveEntities(),
-    getSettings(),
+    getSettingsByKeys([...ADMIN_EDITABLE_SETTING_KEYS]),
     getMergedEntityRecords(),
     getSourceOptions()
   ]);

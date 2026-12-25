@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { Settings2, HelpCircle, RefreshCw } from "lucide-react";
 import type { ModelDedupeRule } from "../types";
 import { postJson } from "../api";
@@ -22,17 +22,10 @@ type SettingsTabProps = {
   setDeleteSourceInput: Dispatch<SetStateAction<string>>;
   deleteSourceOptions: string[];
   onDeleteSourceData: () => void | Promise<void>;
-  settingKey: string;
-  setSettingKey: Dispatch<SetStateAction<string>>;
-  settingValue: string;
-  setSettingValue: Dispatch<SetStateAction<string>>;
-  settingNote: string;
-  setSettingNote: Dispatch<SetStateAction<string>>;
-  onSaveSetting: (event: FormEvent<HTMLFormElement>) => void | Promise<void>;
   onRefreshCaches: (options?: { silent?: boolean }) => Promise<boolean>;
   isRefreshingCaches: boolean;
   onClearDatabase: () => void;
-  sortedSettings: [string, unknown][];
+  initialExportFootnote: unknown;
   notifySuccess: (message: string, details?: string[]) => void;
   notifyError: (message: string, details?: string[]) => void;
 };
@@ -53,23 +46,15 @@ export function SettingsTab({
   setDeleteSourceInput,
   deleteSourceOptions,
   onDeleteSourceData,
-  settingKey,
-  setSettingKey,
-  settingValue,
-  setSettingValue,
-  settingNote,
-  setSettingNote,
-  onSaveSetting,
   onRefreshCaches,
   isRefreshingCaches,
   onClearDatabase,
-  sortedSettings,
+  initialExportFootnote,
   notifySuccess,
   notifyError
 }: SettingsTabProps) {
   const [footnoteText, setFootnoteText] = useState(() => {
-    const footnoteSetting = sortedSettings.find(([key]) => key === "export_footnote_text");
-    const val = footnoteSetting?.[1];
+    const val = initialExportFootnote;
     if (typeof val === "string") return val;
     if (val && typeof val === "object") {
       const config = val as Record<string, unknown>;
@@ -78,8 +63,7 @@ export function SettingsTab({
     return "";
   });
   const [footnoteAlign, setFootnoteAlign] = useState<"left" | "center" | "right">(() => {
-    const footnoteSetting = sortedSettings.find(([key]) => key === "export_footnote_text");
-    const val = footnoteSetting?.[1];
+    const val = initialExportFootnote;
     if (val && typeof val === "object") {
       const config = val as Record<string, unknown>;
       if (typeof config.align === "string" && ["left", "center", "right"].includes(config.align)) {
@@ -321,47 +305,19 @@ export function SettingsTab({
         onRefreshCaches={onRefreshCaches}
       />
 
-      <form onSubmit={onSaveSetting} className="grid grid-cols-1 gap-3 md:grid-cols-12">
-        <div className="md:col-span-3">
-          <input className="input input-bordered w-full" value={settingKey} onChange={(e) => setSettingKey(e.target.value)} placeholder="key" required />
-        </div>
-        <div className="md:col-span-6">
-          <textarea className="textarea textarea-bordered min-h-[120px] w-full" value={settingValue} onChange={(e) => setSettingValue(e.target.value)} required />
-        </div>
-        <div className="md:col-span-3 space-y-3">
-          <input className="input input-bordered w-full" value={settingNote} onChange={(e) => setSettingNote(e.target.value)} placeholder="note (optional)" />
-          <button type="submit" className="btn btn-primary w-full">保存 Setting</button>
-          <button type="button" className="btn btn-outline btn-error w-full" onClick={onClearDatabase}>
+      <div className="mt-5 rounded-box border border-error/40 bg-base-200/50 p-4">
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div>
+            <h4 className="mb-1 font-semibold text-error">清空数据库</h4>
+            <p className="text-sm opacity-80">
+              清空全部业务数据并保留 settings 记录（不可恢复）。
+            </p>
+          </div>
+          <button type="button" className="btn btn-outline btn-error md:w-auto" onClick={onClearDatabase}>
             清空数据库（保留 settings）
           </button>
         </div>
-      </form>
-
-      <h4 className="mt-6 mb-2 font-semibold">当前 settings（初始快照）</h4>
-      {sortedSettings.length === 0 ? (
-        <p className="text-sm opacity-70">暂无 settings 记录</p>
-      ) : (
-        <div className="overflow-x-auto rounded-box border border-base-300">
-          <table className="table table-zebra table-sm">
-            <thead>
-              <tr>
-                <th>Key</th>
-                <th>Value</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sortedSettings.map(([key, value]) => (
-                <tr key={key}>
-                  <td>{key}</td>
-                  <td>
-                    <pre className="m-0 whitespace-pre-wrap break-words">{JSON.stringify(value, null, 2)}</pre>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      </div>
     </section>
   );
 }

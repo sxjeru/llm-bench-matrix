@@ -8,6 +8,7 @@ import {
 } from "@/lib/admin-constants";
 import { db } from "@/lib/db/client";
 import { settings } from "@/lib/db/schema";
+import { getRateLimitKey } from "@/lib/rate-limit";
 
 const LOGIN_GUARD_KEY = "admin_login_guard";
 const ADMIN_SESSIONS_KEY = "admin_sessions";
@@ -18,10 +19,13 @@ const LOGIN_GUARD_MAX_CLIENTS = 200;
 const ADMIN_SESSION_MAX_COUNT = 500;
 
 const PBKDF2_ITERATIONS = 100_000;
+const PBKDF2_MAX_ITERATIONS = 1_000_000;
 const PBKDF2_HASH_ALGORITHM = "SHA-256";
 const PBKDF2_KEY_LENGTH_BITS = 256;
 const PBKDF2_SALT_BYTES = 16;
 const SESSION_TOKEN_BYTES = 32;
+const EVEN_HEX_REGEX = /^(?:[0-9a-f]{2})+$/i;
+const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 type PasswordSource = "db" | "env";
 
@@ -144,7 +148,13 @@ async function verifyPasswordHash(password: string, storedHash: string): Promise
     const saltHex = parts[2];
     const expectedHashHex = parts[3];
 
-    if (!Number.isFinite(iterations) || iterations < 1 || !saltHex || !expectedHashHex) {
+    if (
+      !Number.isFinite(iterations)
+      || iterations < 1
+      || iterations > PBKDF2_MAX_ITERATIONS
+      || !EVEN_HEX_REGEX.test(saltHex)
+      || !EVEN_HEX_REGEX.test(expectedHashHex)
+    ) {
       return { match: false, isLegacyFormat: false };
     }
 
@@ -369,11 +379,30 @@ function parseLoginGuard(valueJson: unknown): LoginGuardMap {
   return guard;
 }
 
-function pruneLoginGuard(guard: LoginGuardMap): LoginGuardMap {
-  const entries = Object.entries(guard);
-  if (entries.length <= LOGIN_GUARD_MAX_CLIENTS) return guard;
+const LOGIN_GUARD_RETENTION_MS = 24 * 60 * 60 * 1000;
 
-  const sorted = entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+function getLoginGuardPriority(entry: LoginGuardEntry, now: number): number {
+  if (entry.ipBlockedUntil && entry.ipBlockedUntil <= now) return 0;
+  if (entry.ipBlockedUntil && entry.ipBlockedUntil > now) return 3;
+  if (entry.lockedUntil && entry.lockedUntil > now) return 2;
+  if (entry.fails > 0) return 1;
+  if (entry.lockCount > 0 && now - entry.updatedAt < LOGIN_GUARD_RETENTION_MS) return 1;
+  return 0;
+}
+
+function pruneLoginGuard(guard: LoginGuardMap, now = Date.now()): LoginGuardMap {
+  // 先丢弃既无活跃锁定也无待计数失败的过期条目
+  const activeEntries = Object.entries(guard).filter(([, entry]) => getLoginGuardPriority(entry, now) > 0);
+  if (activeEntries.length <= LOGIN_GUARD_MAX_CLIENTS) {
+    return Object.fromEntries(activeEntries);
+  }
+
+  // 优先保留已封禁/已锁定条目，避免大量单次失败的伪造 IP 淘汰活跃锁定状态
+  const sorted = activeEntries.sort((a, b) => {
+    const priorityDiff = getLoginGuardPriority(b[1], now) - getLoginGuardPriority(a[1], now);
+    if (priorityDiff !== 0) return priorityDiff;
+    return b[1].updatedAt - a[1].updatedAt;
+  });
   return Object.fromEntries(sorted.slice(0, LOGIN_GUARD_MAX_CLIENTS));
 }
 
@@ -433,10 +462,9 @@ async function getPasswordInfo(): Promise<PasswordInfo> {
   }
 
   const fallbackPassword = getFallbackPassword();
-  const fallbackHash = await hashSessionToken(fallbackPassword);
 
   return {
-    hash: fallbackHash,
+    hash: "",
     source: "env",
     defaultPasswordInUse: fallbackPassword === DEFAULT_ADMIN_PASSWORD_FALLBACK
   };
@@ -516,13 +544,7 @@ export async function invalidateAllAdminSessions() {
 // ---------------------------------------------------------------------------
 
 export function getLoginClientKey(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for") || "";
-  const realIp = request.headers.get("x-real-ip") || "";
-
-  const forwardedIp = forwarded.split(",")[0]?.trim();
-  const raw = forwardedIp || realIp || "global";
-
-  return raw.slice(0, 128);
+  return getRateLimitKey(request);
 }
 
 export async function checkLoginAllowed(clientKey: string): Promise<{
@@ -558,7 +580,7 @@ export async function checkLoginAllowed(clientKey: string): Promise<{
       if (entry.ipBlockedUntil && now >= entry.ipBlockedUntil) {
         delete guard[clientKey];
         return {
-          nextJson: pruneLoginGuard(guard),
+          nextJson: pruneLoginGuard(guard, now),
           shouldWrite: true,
           result: { allowed: true, ipBlocked: false }
         };
@@ -582,7 +604,7 @@ export async function checkLoginAllowed(clientKey: string): Promise<{
         entry.updatedAt = now;
         guard[clientKey] = entry;
         return {
-          nextJson: pruneLoginGuard(guard),
+          nextJson: pruneLoginGuard(guard, now),
           shouldWrite: true,
           result: { allowed: true, ipBlocked: false }
         };
@@ -630,7 +652,7 @@ export async function registerLoginFailure(clientKey: string): Promise<{
       }
 
       guard[clientKey] = entry;
-      const pruned = pruneLoginGuard(guard);
+      const pruned = pruneLoginGuard(guard, now);
 
       const locked = Boolean(entry.lockedUntil && now < entry.lockedUntil);
       const ipBlocked = Boolean(entry.ipBlockedUntil && now < entry.ipBlockedUntil);
@@ -660,7 +682,7 @@ export async function resetLoginFailures(clientKey: string) {
         return { nextJson: guard, shouldWrite: false, result: undefined };
       }
       delete guard[clientKey];
-      return { nextJson: pruneLoginGuard(guard), shouldWrite: true, result: undefined };
+      return { nextJson: pruneLoginGuard(guard, Date.now()), shouldWrite: true, result: undefined };
     },
     { note: "Admin login guard state", updatedBy: "admin-system" }
   );
@@ -696,7 +718,11 @@ export async function verifyLoginPassword(password: string): Promise<{
   }
 
   const fallbackPassword = getFallbackPassword();
-  const ok = password === fallbackPassword;
+  const [inputDigest, expectedDigest] = await Promise.all([
+    hashSessionToken(password),
+    hashSessionToken(fallbackPassword)
+  ]);
+  const ok = timingSafeStringEqual(inputDigest, expectedDigest);
 
   return {
     ok,
@@ -723,9 +749,118 @@ export async function persistAdminPassword(newPassword: string, updatedBy = "adm
   return newHash;
 }
 
+/**
+ * Atomically update password hash, revoke all existing sessions, and issue one new session.
+ */
+export async function rotateAdminPasswordAndCreateSession(
+  newPassword: string,
+  updatedBy = "admin"
+): Promise<string> {
+  const newHash = await hashPassword(newPassword);
+  const sessionToken = createRandomSessionToken();
+  const sessionHash = await hashSessionToken(sessionToken);
+  const now = Date.now();
+  const nowDate = new Date(now);
+  const nextSessions: AdminSessionMap = {
+    [sessionHash]: {
+      createdAt: now,
+      expiresAt: now + ADMIN_SESSION_MAX_AGE_SECONDS * 1000
+    }
+  };
+
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ADMIN_PASSWORD_SETTING_KEY}))`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ADMIN_SESSIONS_KEY}))`);
+
+    await tx
+      .insert(settings)
+      .values({
+        key: ADMIN_PASSWORD_SETTING_KEY,
+        valueJson: {
+          hash: newHash,
+          updatedAt: nowDate.toISOString()
+        },
+        note: "Admin password hash",
+        updatedBy,
+        updatedAt: nowDate
+      })
+      .onConflictDoUpdate({
+        target: settings.key,
+        set: {
+          valueJson: {
+            hash: newHash,
+            updatedAt: nowDate.toISOString()
+          },
+          note: "Admin password hash",
+          updatedBy,
+          updatedAt: nowDate
+        }
+      });
+
+    await tx
+      .insert(settings)
+      .values({
+        key: ADMIN_SESSIONS_KEY,
+        valueJson: nextSessions,
+        note: "Admin session tokens",
+        updatedBy: "admin-system",
+        updatedAt: nowDate
+      })
+      .onConflictDoUpdate({
+        target: settings.key,
+        set: {
+          valueJson: nextSessions,
+          note: "Admin session tokens",
+          updatedBy: "admin-system",
+          updatedAt: nowDate
+        }
+      });
+  });
+
+  return sessionToken;
+}
+
 // ---------------------------------------------------------------------------
-// Auth check
+// CSRF / Auth check
 // ---------------------------------------------------------------------------
+
+function resolveExpectedRequestOrigins(request: Request): Set<string> {
+  const origins = new Set<string>();
+  const url = new URL(request.url);
+  origins.add(url.origin);
+
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const host = forwardedHost || request.headers.get("host")?.trim();
+  if (host) {
+    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const proto = forwardedProto ? `${forwardedProto}:` : url.protocol;
+    try {
+      origins.add(new URL(`${proto}//${host}`).origin);
+    } catch {
+      // ignore malformed host header
+    }
+  }
+
+  return origins;
+}
+
+export function verifySameOriginRequest(request: Request): boolean {
+  if (SAFE_HTTP_METHODS.has(request.method.toUpperCase())) return true;
+
+  const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite === "cross-site") return false;
+
+  const originHeader = request.headers.get("origin")?.trim();
+  if (!originHeader) return true;
+
+  try {
+    const origin = new URL(originHeader).origin;
+    if (origin === "null") return false;
+    return resolveExpectedRequestOrigins(request).has(origin);
+  } catch {
+    return false;
+  }
+}
 
 export async function isAdminAuthorized(request: Request): Promise<boolean> {
   const authHeader = request.headers.get("authorization") || "";
@@ -747,15 +882,29 @@ export async function isAdminAuthorized(request: Request): Promise<boolean> {
 
 export async function requireAdmin(request: Request): Promise<NextResponse | null> {
   const authorized = await isAdminAuthorized(request);
-  if (authorized) return null;
-
-  return NextResponse.json(
-    { error: "Unauthorized" },
-    {
-      status: 401,
-      headers: {
-        "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0"
+  if (!authorized) {
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      {
+        status: 401,
+        headers: {
+          "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0"
+        }
       }
-    }
-  );
+    );
+  }
+
+  if (!verifySameOriginRequest(request)) {
+    return NextResponse.json(
+      { error: "Forbidden cross-origin request" },
+      {
+        status: 403,
+        headers: {
+          "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0"
+        }
+      }
+    );
+  }
+
+  return null;
 }

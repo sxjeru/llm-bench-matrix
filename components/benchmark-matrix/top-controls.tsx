@@ -6,9 +6,20 @@ import {
   EyeOff,
   ImageDown,
   Minimize2,
+  Search,
   Table2
 } from "lucide-react";
-import type { Dispatch, MouseEvent as ReactMouseEvent, RefObject, SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type Dispatch,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
+  type SetStateAction
+} from "react";
 import {
   ALL_SOURCE_COLUMN_COVERAGE_THRESHOLD,
   ALL_SOURCE_ROW_COVERAGE_THRESHOLD,
@@ -16,6 +27,8 @@ import {
   SOURCE_ALL
 } from "./constants";
 import { isExportPresetKey } from "./export-image";
+import { SourcePickerPanel } from "./source-picker-panel";
+import type { SourceMeta } from "./source-meta";
 import type { ExportPresetKey } from "./types";
 import type { SourceOption } from "./selectors";
 import { isCompareModifierClick } from "./utils";
@@ -25,11 +38,15 @@ type TopControlsProps = {
   sourceTabsViewportRef: RefObject<HTMLDivElement | null>;
   sourceTabsMeasureRef: RefObject<HTMLDivElement | null>;
   sourceOptions: SourceOption[];
+  quickBarCandidateOptions: SourceOption[];
   visibleSourceOptions: SourceOption[];
   overflowSourceOptions: SourceOption[];
-  overflowSourceMenuOptions: SourceOption[];
-  promotedOverflowSourceKey: string | null;
+  sourceMetaList: SourceMeta[];
   sourceNewStateByKey: Map<string, { updatedAtMs: number; isNew: boolean }>;
+  sourceNewReferenceTime: number | null;
+  pinnedSourceKeys: string[];
+  recentSourceKeys: string[];
+  togglePinnedSource: (sourceKey: string) => void;
   activeSource: string;
   isSourceOverflowMenuOpen: boolean;
   setIsSourceOverflowMenuOpen: Dispatch<SetStateAction<boolean>>;
@@ -37,6 +54,7 @@ type TopControlsProps = {
   getSourceTabDisplayText: (source: SourceOption) => string;
   getSourceTabTextColor: (source: SourceOption) => string | null;
   getSourceTabTitle: (source: SourceOption) => string;
+  urlSyncEnabled: boolean;
   isFullscreen: boolean;
   toggleFullscreen: () => void;
   compareModelOrderLength: number;
@@ -135,16 +153,41 @@ function SourceTabLabel({
   );
 }
 
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tagName = target.tagName;
+  if (tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest("[contenteditable='true']"));
+}
+
+const subscribeNoop = () => () => {};
+
+function getIsMacPlatformSnapshot() {
+  if (typeof navigator === "undefined") return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = nav.userAgentData?.platform || navigator.platform || navigator.userAgent || "";
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
+function getIsMacPlatformServerSnapshot() {
+  return false;
+}
+
 export function BenchmarkMatrixTopControls({
   sourceTabsMenuRef,
   sourceTabsViewportRef,
   sourceTabsMeasureRef,
   sourceOptions,
+  quickBarCandidateOptions,
   visibleSourceOptions,
   overflowSourceOptions,
-  overflowSourceMenuOptions,
-  promotedOverflowSourceKey,
+  sourceMetaList,
   sourceNewStateByKey,
+  sourceNewReferenceTime,
+  pinnedSourceKeys,
+  recentSourceKeys,
+  togglePinnedSource,
   activeSource,
   isSourceOverflowMenuOpen,
   setIsSourceOverflowMenuOpen,
@@ -152,6 +195,7 @@ export function BenchmarkMatrixTopControls({
   getSourceTabDisplayText,
   getSourceTabTextColor,
   getSourceTabTitle,
+  urlSyncEnabled,
   isFullscreen,
   toggleFullscreen,
   compareModelOrderLength,
@@ -196,6 +240,86 @@ export function BenchmarkMatrixTopControls({
   displaySourceValueMax,
   onSourceValuesButtonClick
 }: TopControlsProps) {
+  const sourcePickerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const showSourcePickerTrigger = sourceOptions.length > 1;
+  const sourcePickerId = "benchmark-matrix-source-picker";
+  const isMacPlatform = useSyncExternalStore(
+    subscribeNoop,
+    getIsMacPlatformSnapshot,
+    getIsMacPlatformServerSnapshot
+  );
+
+  // 排除 All 聚合页签，避免将聚合视图计入真实来源总数
+  const selectableSourceCount = useMemo(
+    () => sourceOptions.filter((option) => option.key !== SOURCE_ALL).length,
+    [sourceOptions]
+  );
+  const sourcePickerAriaLabel = `搜索或浏览全部 ${selectableSourceCount} 个来源`;
+  const sourcePickerTitle = urlSyncEnabled
+    ? `${sourcePickerAriaLabel}（快捷键 ${isMacPlatform ? "⌘K" : "Ctrl+K"} 或 /）`
+    : sourcePickerAriaLabel;
+
+  const sourceOptionByKey = useMemo(() => {
+    const map = new Map<string, SourceOption>();
+    for (const option of sourceOptions) {
+      map.set(option.key, option);
+    }
+    return map;
+  }, [sourceOptions]);
+
+  const getSourceTitleByKey = useCallback((sourceKey: string) => {
+    const option = sourceOptionByKey.get(sourceKey);
+    return option ? getSourceTabTitle(option) : sourceKey;
+  }, [sourceOptionByKey, getSourceTabTitle]);
+
+  const closeSourcePicker = useCallback((restoreFocus = false) => {
+    setIsSourceOverflowMenuOpen(false);
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => {
+        sourcePickerTriggerRef.current?.focus({ preventScroll: true });
+      });
+    }
+  }, [setIsSourceOverflowMenuOpen]);
+
+  // ⌘K / Ctrl+K 切换数据源选择面板；非输入态按 / 快捷打开；面板打开时兜底响应 Esc
+  useEffect(() => {
+    if (!showSourcePickerTrigger) return;
+
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+
+      if (isSourceOverflowMenuOpen && event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        closeSourcePicker(true);
+        return;
+      }
+
+      if (!urlSyncEnabled) return;
+
+      const isCmdK = (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k";
+      if (isCmdK) {
+        event.preventDefault();
+        setIsSourceOverflowMenuOpen((prev) => !prev);
+        return;
+      }
+
+      if (
+        !isSourceOverflowMenuOpen
+        && !event.metaKey
+        && !event.ctrlKey
+        && !event.altKey
+        && event.key === "/"
+        && !isEditableKeyboardTarget(event.target)
+      ) {
+        event.preventDefault();
+        setIsSourceOverflowMenuOpen(true);
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+  }, [urlSyncEnabled, showSourcePickerTrigger, isSourceOverflowMenuOpen, setIsSourceOverflowMenuOpen, closeSourcePicker]);
+
   const renderSourceTabLabel = (source: SourceOption) => (
     <SourceTabLabel
       text={getSourceTabDisplayText(source)}
@@ -208,168 +332,150 @@ export function BenchmarkMatrixTopControls({
     <div className="benchmark-matrix-controls space-y-2">
       <div className="flex items-center gap-2 mb-2">
         <div
-          className="relative z-[70] min-w-0 flex-1"
+          className={`relative min-w-0 flex-1 ${isSourceOverflowMenuOpen ? "z-[120]" : "z-[70]"}`}
           ref={sourceTabsMenuRef}
-          onMouseLeave={() => setIsSourceOverflowMenuOpen(false)}
         >
-          {/* 固定高度占位槽，防止下拉时撑开导致页面抖动：tab(36px) + p-0.5(4px) + border(2px) = 42px */}
+          {/* 固定高度占位槽，防止打开弹层时撑开导致页面抖动：tab(36px) + p-0.5(4px) + border(2px) = 42px */}
           <div className="h-[42px] w-full" />
 
-          <div ref={sourceTabsViewportRef} className="absolute left-0 top-0 w-full min-w-0" data-source-tabs-viewport="1">
+          <div
+            ref={sourceTabsViewportRef}
+            className="absolute left-0 top-0 flex h-[42px] w-full min-w-0 items-center justify-between gap-1 rounded-2xl border border-white/10 bg-[radial-gradient(140%_180%_at_0%_0%,rgba(255,255,255,0.14)_0%,rgba(255,255,255,0)_35%),radial-gradient(120%_160%_at_100%_100%,rgba(72,140,255,0.18)_0%,rgba(72,140,255,0)_42%),linear-gradient(135deg,rgba(21,36,64,0.58),rgba(14,24,43,0.38))] p-0.5 shadow-[0_10px_30px_rgba(2,8,20,0.24),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-md"
+            data-source-tabs-viewport="1"
+          >
             <div
               role="tablist"
-              className="tabs tabs-boxed w-full overflow-hidden whitespace-nowrap rounded-2xl border border-white/10 bg-[radial-gradient(140%_180%_at_0%_0%,rgba(255,255,255,0.14)_0%,rgba(255,255,255,0)_35%),radial-gradient(120%_160%_at_100%_100%,rgba(72,140,255,0.18)_0%,rgba(72,140,255,0)_42%),linear-gradient(135deg,rgba(21,36,64,0.58),rgba(14,24,43,0.38))] p-0.5 shadow-[0_10px_30px_rgba(2,8,20,0.24),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-md"
+              aria-label="快捷数据源"
+              className="tabs flex h-full min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden whitespace-nowrap rounded-[13px]"
             >
-              <div className="flex min-w-0 items-center justify-between gap-1 w-full relative">
-                <div className="tabs flex flex-1 min-w-0 flex-nowrap items-center overflow-hidden">
-                  {visibleSourceOptions.map((source) => (
-                    <button
-                      key={source.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeSource === source.key}
-                      className={`tab relative h-9 min-h-0 shrink-0 overflow-visible rounded-xl !pl-2 !pr-[9px] text-base-content/80 transition-all duration-150 ${
-                        activeSource === source.key
-                          ? "tab-active !rounded-xl !bg-primary/55 !text-primary-content shadow-[0_6px_20px_rgba(93,167,255,0.24)]"
-                          : "hover:!rounded-xl hover:bg-white/10 hover:text-base-content"
-                      }`}
-                      onClick={(event) => {
-                        // 拖选页签文字后松开鼠标会触发 click，此时不切换数据源
-                        if (hasTextSelectionInside(event.currentTarget)) return;
-                        setSourceAndUrl(source.key);
-                      }}
-                      onDoubleClick={(event) => selectTabLabelTextAfterRerender(event.currentTarget)}
-                      title={getSourceTabTitle(source)}
-                    >
-                      {renderSourceTabLabel(source)}
-                      {sourceNewStateByKey.get(source.key)?.isNew ? (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute right-[3px] top-[6px] h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_0_1px_rgba(6,78,59,0.75),0_0_8px_rgba(110,231,183,0.45)]"
-                        />
-                      ) : null}
-                    </button>
-                  ))}
-                </div>
-
-                {overflowSourceOptions.length > 0 ? (
-                  <div className="tabs absolute right-0 top-0 bottom-0 flex items-center bg-gradient-to-l from-[#19243a]/90 via-[#19243a]/80 to-transparent pl-4 pr-1">
-                    <button
-                      type="button"
-                      className="tab h-9 min-h-0 w-7 shrink-0 !rounded-lg bg-transparent px-0 text-xs font-medium text-base-content/65 hover:bg-white/8 hover:text-base-content"
-                      aria-label="展开溢出页签"
-                      aria-controls="benchmark-matrix-source-tabs-overflow"
-                      aria-expanded={isSourceOverflowMenuOpen}
-                      onMouseEnter={() => setIsSourceOverflowMenuOpen(true)}
-                      onFocus={() => setIsSourceOverflowMenuOpen(true)}
-                      onClick={() => setIsSourceOverflowMenuOpen((prev) => !prev)}
-                    >
-                      <ChevronDown
-                        size={14}
-                        className={`transition-transform duration-150 ${isSourceOverflowMenuOpen ? "rotate-180" : ""}`}
+              {visibleSourceOptions.map((source) => {
+                const isActive = activeSource === source.key;
+                return (
+                  <button
+                    key={source.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`tab relative h-9 min-h-0 shrink-0 overflow-visible rounded-[13px] !pl-2.5 !pr-[10px] text-base-content/80 transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+                      isActive
+                        ? "tab-active !rounded-[13px] !bg-primary/55 !text-primary-content shadow-[0_2px_12px_rgba(93,167,255,0.26),inset_0_1px_0_rgba(255,255,255,0.18)]"
+                        : "hover:!rounded-[13px] hover:bg-white/10 hover:text-base-content"
+                    }`}
+                    onClick={(event) => {
+                      // 拖选页签文字后松开鼠标会触发 click，此时不切换数据源
+                      if (hasTextSelectionInside(event.currentTarget)) return;
+                      setSourceAndUrl(source.key);
+                    }}
+                    onDoubleClick={(event) => selectTabLabelTextAfterRerender(event.currentTarget)}
+                    title={getSourceTabTitle(source)}
+                  >
+                    {renderSourceTabLabel(source)}
+                    {sourceNewStateByKey.get(source.key)?.isNew ? (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute right-[3px] top-[5px] h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_0_1px_rgba(6,78,59,0.75),0_0_8px_rgba(110,231,183,0.45)]"
                       />
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-
-              {overflowSourceOptions.length > 0 ? (
-                <div
-                  id="benchmark-matrix-source-tabs-overflow"
-                  aria-hidden={!isSourceOverflowMenuOpen}
-                  onMouseEnter={() => setIsSourceOverflowMenuOpen(true)}
-                  className={`grid transition-all duration-[180ms] ${
-                    isSourceOverflowMenuOpen
-                      ? "pointer-events-auto opacity-100"
-                      : "pointer-events-none opacity-0"
-                  }`}
-                  style={{
-                    gridTemplateRows: isSourceOverflowMenuOpen ? "1fr" : "0fr"
-                  }}
-                >
-                  <div className="overflow-hidden border-t border-white/8 mt-0.5">
-                    <div className="tabs flex flex-wrap items-center gap-1 py-1">
-                      {overflowSourceMenuOptions.map((source) => (
-                        source.key === promotedOverflowSourceKey ? (
-                          <span
-                            key={`overflow-placeholder-${source.key}`}
-                            aria-hidden="true"
-                            data-source-tab-placeholder={source.key}
-                            className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] !pl-2 !pr-[9px] text-xs font-medium text-base-content/45"
-                          >
-                            <span>{getSourceTabDisplayText(source)}</span>
-                          </span>
-                        ) : (
-                          <button
-                            key={`overflow-${source.key}`}
-                            type="button"
-                            role="tab"
-                            aria-selected={activeSource === source.key}
-                            tabIndex={isSourceOverflowMenuOpen ? undefined : -1}
-                            className={`tab relative h-9 min-h-0 overflow-visible rounded-xl !pl-2 !pr-[9px] text-base-content/80 transition-all duration-150 ${
-                              activeSource === source.key
-                                ? "tab-active !rounded-xl !bg-primary/55 !text-primary-content shadow-[0_6px_20px_rgba(93,167,255,0.24)]"
-                                : "hover:!rounded-xl hover:bg-white/10 hover:text-base-content"
-                            }`}
-                            onClick={(event) => {
-                              // 拖选页签文字后松开鼠标会触发 click，此时不切换数据源
-                              if (hasTextSelectionInside(event.currentTarget)) return;
-                              setSourceAndUrl(source.key);
-                            }}
-                            onDoubleClick={(event) => selectTabLabelTextAfterRerender(event.currentTarget)}
-                            title={getSourceTabTitle(source)}
-                          >
-                            {renderSourceTabLabel(source)}
-                            {sourceNewStateByKey.get(source.key)?.isNew ? (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute right-[3px] top-[6px] h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_0_1px_rgba(6,78,59,0.75),0_0_8px_rgba(110,231,183,0.45)]"
-                              />
-                            ) : null}
-                          </button>
-                        )
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              ) : null}
+                    ) : null}
+                  </button>
+                );
+              })}
             </div>
+
+            {showSourcePickerTrigger ? (
+              <div className="flex shrink-0 items-center pl-1">
+                <span className="mr-0.5 h-4 w-px bg-white/12" aria-hidden="true" />
+                <button
+                  ref={sourcePickerTriggerRef}
+                  type="button"
+                  className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[13px] pl-2.5 pr-3.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+                    isSourceOverflowMenuOpen
+                      ? "bg-primary/28 text-primary-content ring-1 ring-inset ring-primary/45"
+                      : "bg-white/[0.04] text-base-content/90 ring-1 ring-inset ring-white/[0.06] hover:bg-white/[0.09] hover:text-base-content hover:ring-white/12"
+                  }`}
+                  aria-label={sourcePickerAriaLabel}
+                  aria-keyshortcuts={urlSyncEnabled ? (isMacPlatform ? "Meta+K /" : "Control+K /") : undefined}
+                  aria-haspopup="dialog"
+                  aria-controls={isSourceOverflowMenuOpen ? sourcePickerId : undefined}
+                  aria-expanded={isSourceOverflowMenuOpen}
+                  title={sourcePickerTitle}
+                  onClick={() => setIsSourceOverflowMenuOpen((prev) => !prev)}
+                >
+                  <Search
+                    size={14}
+                    aria-hidden="true"
+                    className={isSourceOverflowMenuOpen ? "text-primary-content/85" : "text-base-content/75"}
+                  />
+                  {overflowSourceOptions.length > 0 ? (
+                    <span className="inline-flex items-baseline gap-1">
+                      <span>全部</span>{" "}
+                      <span
+                        className={`tabular-nums text-xs font-normal ${
+                          isSourceOverflowMenuOpen ? "text-primary-content/75" : "text-base-content/60"
+                        }`}
+                      >
+                        {selectableSourceCount}
+                      </span>
+                    </span>
+                  ) : (
+                    <span>搜索</span>
+                  )}
+                </button>
+              </div>
+            ) : null}
           </div>
+
+          {showSourcePickerTrigger ? (
+            <SourcePickerPanel
+              id={sourcePickerId}
+              isOpen={isSourceOverflowMenuOpen}
+              onClose={closeSourcePicker}
+              sourceMetaList={sourceMetaList}
+              activeSource={activeSource}
+              pinnedSourceKeys={pinnedSourceKeys}
+              recentSourceKeys={recentSourceKeys}
+              sourceNewReferenceTime={sourceNewReferenceTime}
+              onSelectSource={(sourceKey) => setSourceAndUrl(sourceKey)}
+              onTogglePinnedSource={togglePinnedSource}
+              getSourceTitle={getSourceTitleByKey}
+            />
+          ) : null}
 
           <div
             ref={sourceTabsMeasureRef}
             aria-hidden="true"
             className="pointer-events-none absolute -left-[9999px] top-0 opacity-0"
           >
-            <div className="tabs tabs-boxed whitespace-nowrap rounded-2xl border border-white/10 p-1">
-              {sourceOptions.map((source) => (
+            <div className="tabs tabs-boxed flex flex-nowrap items-center gap-0.5 whitespace-nowrap rounded-2xl border border-white/10 p-1">
+              {quickBarCandidateOptions.map((source) => (
                 <button
                   key={`measure-${source.key}`}
                   type="button"
                   data-source-tab-measure="item"
                   data-source-tab-measure-key={source.key}
-                  className={`tab relative h-9 min-h-0 shrink-0 overflow-visible rounded-xl !pl-2 !pr-[9px] text-base-content/80 transition-all duration-150 ${
-                    activeSource === source.key
-                      ? "tab-active !rounded-xl !bg-primary/55 !text-primary-content shadow-[0_6px_20px_rgba(93,167,255,0.24)]"
-                      : "hover:!rounded-xl hover:bg-white/10 hover:text-base-content"
-                  }`}
+                  className="tab relative h-9 min-h-0 shrink-0 overflow-visible rounded-xl !pl-2.5 !pr-[10px]"
                 >
                   {renderSourceTabLabel(source)}
                   {sourceNewStateByKey.get(source.key)?.isNew ? (
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute right-[3px] top-[6px] h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_0_1px_rgba(6,78,59,0.75),0_0_8px_rgba(110,231,183,0.45)]"
+                      className="pointer-events-none absolute right-[3px] top-[5px] h-1.5 w-1.5 rounded-full bg-emerald-300"
                     />
                   ) : null}
                 </button>
               ))}
-              <button
-                type="button"
-                data-source-tab-measure="more"
-                className="tab h-9 min-h-0 w-7 shrink-0 !rounded-lg bg-transparent px-0 text-xs font-medium text-base-content/65"
-              >
-                <ChevronDown size={14} />
-              </button>
+              {showSourcePickerTrigger ? (
+                <button
+                  type="button"
+                  data-source-tab-measure="more"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[13px] pl-2.5 pr-3.5 text-[13px] font-medium whitespace-nowrap"
+                >
+                  <Search size={14} />
+                  <span className="inline-flex items-baseline gap-1">
+                    <span>全部</span>{" "}
+                    <span className="tabular-nums text-xs font-normal">{selectableSourceCount}</span>
+                  </span>
+                </button>
+              ) : null}
             </div>
           </div>
         </div>

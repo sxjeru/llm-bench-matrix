@@ -92,6 +92,7 @@ function createSnapshotRecord(
 
 let inMemoryRecord: PublicDashboardSnapshotRecord | null = null;
 let cacheGeneration = 0;
+let latestVersions: PublicDashboardSnapshotVersions | null = null;
 let latestVersionsKey: string | null = null;
 const inFlightReads = new Map<string, Promise<PublicDashboardSnapshotRecord>>();
 const inFlightBuilds = new Map<string, Promise<PublicDashboardSnapshotRecord>>();
@@ -100,9 +101,43 @@ let pendingPersistence: Promise<void> = Promise.resolve();
 function resetSnapshotCache() {
   cacheGeneration += 1;
   inMemoryRecord = null;
+  latestVersions = null;
   latestVersionsKey = null;
   inFlightReads.clear();
   inFlightBuilds.clear();
+}
+
+function parseVersionTimestamp(version: string): number | null {
+  const sep = version.indexOf(":");
+  if (sep <= 0) return null;
+  const raw = version.slice(0, sep);
+  if (!/^\d+$/.test(raw)) return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function isStrictlyOlderVersions(
+  candidate: PublicDashboardSnapshotVersions,
+  baseline: PublicDashboardSnapshotVersions
+): boolean {
+  let sawOlder = false;
+  for (const domain of ["dashboard", "pricing", "settings"] as const) {
+    const candidateTs = parseVersionTimestamp(candidate[domain]);
+    const baselineTs = parseVersionTimestamp(baseline[domain]);
+    if (candidateTs === null || baselineTs === null) return false;
+    if (candidateTs > baselineTs) return false;
+    if (candidateTs < baselineTs) sawOlder = true;
+  }
+  return sawOlder;
+}
+
+function advanceLatestVersions(versions: PublicDashboardSnapshotVersions, versionsKey: string): boolean {
+  if (latestVersions && isStrictlyOlderVersions(versions, latestVersions)) {
+    return false;
+  }
+  latestVersions = versions;
+  latestVersionsKey = versionsKey;
+  return true;
 }
 
 registerCacheInvalidator(resetSnapshotCache, ["dashboard", "pricing", "settings"]);
@@ -173,9 +208,9 @@ export async function rebuildAndPersistPublicDashboardSnapshotRecord(
   versions?: PublicDashboardSnapshotVersions
 ): Promise<PublicDashboardSnapshotRecord> {
   const generation = cacheGeneration;
-  const resolvedVersions = versions ?? (await getPublicDashboardSnapshotVersions());
+  const resolvedVersions = versions ?? (await getPublicDashboardSnapshotVersions({ fresh: true }));
   if (generation === cacheGeneration) {
-    latestVersionsKey = getVersionsKey(resolvedVersions);
+    advanceLatestVersions(resolvedVersions, getVersionsKey(resolvedVersions));
   }
   return rebuildSnapshotRecord(resolvedVersions, generation);
 }
@@ -293,7 +328,7 @@ function retrySnapshotRecord(
 ): Promise<PublicDashboardSnapshotRecord> {
   if (attempt >= 2) throw new Error("Dashboard changed repeatedly while building snapshot; retry later");
   if (generation === cacheGeneration) {
-    latestVersionsKey = getVersionsKey(current);
+    advanceLatestVersions(current, getVersionsKey(current));
     if (inMemoryRecord && isSnapshotRecordMatch(inMemoryRecord, current)) return Promise.resolve(inMemoryRecord);
   }
   return rebuildSnapshotRecord(current, generation, attempt + 1);
@@ -311,7 +346,7 @@ export async function getOrBuildPublicDashboardSnapshotRecord(
 ): Promise<PublicDashboardSnapshotRecord> {
   const generation = cacheGeneration;
   const versionsKey = getVersionsKey(versions);
-  latestVersionsKey = versionsKey;
+  advanceLatestVersions(versions, versionsKey);
 
   const rebuilding = inFlightBuilds.get(versionsKey);
   if (rebuilding) return rebuilding;

@@ -6,6 +6,7 @@ import { WebSocket } from "ws";
 import { getConnectionString, shouldUseNeon } from "@/lib/db/driver";
 import * as schema from "@/lib/db/schema";
 import { getSslOptions, stripPgSslParams } from "@/lib/db/ssl";
+import { getErrorFields, log } from "@/lib/logger";
 
 function parseIntEnv(name: string, fallback: number, min = 0): number {
   const raw = process.env[name];
@@ -41,6 +42,9 @@ function createDb() {
       connectionTimeoutMillis: parseIntEnv("DATABASE_POOL_CONNECTION_TIMEOUT_MS", 5_000, 0),
       maxUses: parseIntEnv("DATABASE_POOL_MAX_USES", 7_500, 0)
     });
+    pool.on("error", (error: unknown) => {
+      log("error", "db.pool.error", getErrorFields(error));
+    });
     return neonDrizzle(pool, { schema });
   }
 
@@ -54,6 +58,9 @@ function createDb() {
     idleTimeoutMillis: parseIntEnv("DATABASE_POOL_IDLE_TIMEOUT_MS", 10_000, 0),
     connectionTimeoutMillis: parseIntEnv("DATABASE_POOL_CONNECTION_TIMEOUT_MS", 5_000, 0),
     maxUses: parseIntEnv("DATABASE_POOL_MAX_USES", 7_500, 0)
+  });
+  pool.on("error", (error: unknown) => {
+    log("error", "db.pool.error", getErrorFields(error));
   });
 
   return pgDrizzle(pool, { schema });

@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import { CacheVersionChangedError } from "@/lib/cache-version-changed";
 import {
   createTimedCacheStore,
   createVersionedCacheStore,
@@ -347,6 +348,60 @@ describe("server timed cache", () => {
 
     expect(Array.from(store.cache.keys())).toEqual(["a", "c"]);
     expect(loader).toHaveBeenCalledTimes(3);
+  });
+
+  test("versioned cache rethrows CacheVersionChangedError instead of returning stale value", async () => {
+    const store = createVersionedCacheStore<string>();
+    await withVersionedCache(store, "key", {
+      versionProbeTtlMs: 0,
+      staleIfErrorMs: 60_000,
+      getVersion: vi.fn().mockResolvedValue("v1"),
+      loader: vi.fn().mockResolvedValue("stale")
+    });
+
+    const driftError = new CacheVersionChangedError({
+      dashboard: "v2",
+      pricing: "p1",
+      settings: "s1",
+      admin_entities: "a1"
+    });
+
+    await expect(withVersionedCache(store, "key", {
+      versionProbeTtlMs: 0,
+      staleIfErrorMs: 60_000,
+      getVersion: vi.fn().mockResolvedValue("v2"),
+      loader: vi.fn().mockRejectedValue(driftError)
+    })).rejects.toBe(driftError);
+  });
+
+  test("unforced caller does not join an in-flight forced version load", async () => {
+    const store = createVersionedCacheStore<string>();
+    let resolveForced!: (value: string) => void;
+    const forcedLoader = vi.fn(() => new Promise<string>((resolve) => {
+      resolveForced = resolve;
+    }));
+    const unforcedLoader = vi.fn(async () => "fresh-v2");
+
+    const forcedPromise = withVersionedCache(store, "key", {
+      versionProbeTtlMs: 60_000,
+      staleIfErrorMs: 60_000,
+      getVersion: vi.fn(),
+      loader: forcedLoader,
+      forceVersion: "v1"
+    });
+
+    const unforcedResult = await withVersionedCache(store, "key", {
+      versionProbeTtlMs: 60_000,
+      staleIfErrorMs: 60_000,
+      getVersion: vi.fn().mockResolvedValue("v2"),
+      loader: unforcedLoader
+    });
+
+    expect(unforcedResult).toBe("fresh-v2");
+    resolveForced("old-v1");
+    await expect(forcedPromise).resolves.toBe("old-v1");
+    expect(forcedLoader).toHaveBeenCalledTimes(1);
+    expect(unforcedLoader).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -35,11 +35,18 @@ function PageviewCounter({ scriptUrl, isHome }: { scriptUrl: string; isHome: boo
   const [sample, setSample] = useState<{ count: number; baseline: number; canReset: boolean } | null>(null);
 
   useEffect(() => {
+    let active = true;
     const pageUrl = isHome ? new URL("/", window.location.href).href : window.location.href;
     const apiUrl = resolveVercountApiUrl(scriptUrl, pageUrl);
-    if (!apiUrl) return;
+    if (!apiUrl) {
+      queueMicrotask(() => {
+        if (active) setIsLoading(false);
+      });
+      return () => {
+        active = false;
+      };
+    }
 
-    let active = true;
     const page = new URL(pageUrl);
     const cacheKey = `bench-matrix:pageview:${apiUrl}:${page.pathname}${page.search}`;
     const loadCount = async () => {

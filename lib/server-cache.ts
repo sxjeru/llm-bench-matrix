@@ -1,3 +1,5 @@
+import { CacheVersionChangedError } from "@/lib/cache-version-changed";
+
 export type TimedCacheEntry<T> = {
   value: T;
   expiresAt: number;
@@ -149,8 +151,11 @@ export async function withVersionedCache<T>(
     }
   }
 
-  const pending = store.inFlight.get(key);
-  if (pending && (options.forceVersion === undefined || pending.version === options.forceVersion)) {
+  const inFlightKey = options.forceVersion === undefined
+    ? key
+    : `${key}\0${options.forceVersion}`;
+  const pending = store.inFlight.get(inFlightKey);
+  if (pending) {
     return pending.promise;
   }
 
@@ -183,6 +188,9 @@ export async function withVersionedCache<T>(
       }
       return value;
     } catch (error) {
+      if (error instanceof CacheVersionChangedError) {
+        throw error;
+      }
       const latestCached = store.cache.get(key);
       if (
         latestCached
@@ -195,11 +203,11 @@ export async function withVersionedCache<T>(
       throw error;
     }
   })().finally(() => {
-    if (store.inFlight.get(key)?.promise === promise) {
-      store.inFlight.delete(key);
+    if (store.inFlight.get(inFlightKey)?.promise === promise) {
+      store.inFlight.delete(inFlightKey);
     }
   });
 
-  store.inFlight.set(key, { promise, version: options.forceVersion });
+  store.inFlight.set(inFlightKey, { promise, version: options.forceVersion });
   return promise;
 }

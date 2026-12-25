@@ -1,21 +1,25 @@
 import { withApiLogging } from "@/lib/api-logging";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { ADMIN_EDITABLE_SETTING_KEYS } from "../../../../lib/admin-constants";
 import { requireAdmin } from "../../../../lib/admin-auth";
 import { updateAdminSetting } from "@/lib/admin-settings-service";
-import { getSettings } from "../../../../lib/db/queries";
+import { getSettingsByKeys } from "../../../../lib/db/queries";
 
-const SENSITIVE_SETTING_KEYS = new Set([
-  "admin_password_hash",
-  "admin_login_guard",
-  "admin_sessions"
-]);
+const MAX_SETTING_JSON_BYTES = 16 * 1024;
 
 const schema = z.object({
-  key: z.string().min(1),
-  valueJson: z.unknown(),
-  note: z.string().optional(),
-  updatedBy: z.string().optional()
+  key: z.string().min(1).max(128),
+  valueJson: z.unknown().refine((value) => {
+    try {
+      const serialized = JSON.stringify(value);
+      return serialized !== undefined && serialized.length <= MAX_SETTING_JSON_BYTES;
+    } catch {
+      return false;
+    }
+  }, "setting value 必须是可序列化且不超过 16KB 的 JSON"),
+  note: z.string().max(500).optional(),
+  updatedBy: z.string().max(100).optional()
 });
 
 export function GET(request: Request) {
@@ -26,11 +30,7 @@ async function handleGET(request: Request) {
   const denied = await requireAdmin(request);
   if (denied) return denied;
 
-  const settings = await getSettings();
-  const safeSettings = Object.fromEntries(
-    Object.entries(settings).filter(([key]) => !SENSITIVE_SETTING_KEYS.has(key))
-  );
-
+  const safeSettings = await getSettingsByKeys([...ADMIN_EDITABLE_SETTING_KEYS]);
   return NextResponse.json({ settings: safeSettings });
 }
 

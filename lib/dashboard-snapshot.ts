@@ -5,7 +5,7 @@ import {
   getDashboardStats,
   getModelParamsRows,
   getPublicSnapshotRows,
-  getSettings,
+  getSettingsByKeys,
   getSourceOptions
 } from "@/lib/db/queries";
 import { getModelPricingRows, type ModelPricingRow } from "@/lib/model-pricing";
@@ -98,7 +98,7 @@ export async function loadPublicDashboardSnapshot(
     getDashboardStats(null, resolved.dashboard),
     getModelPricingRows(resolved.pricing),
     getModelParamsRows(resolved.dashboard),
-    getSettings()
+    getSettingsByKeys([ARTIFICIAL_ANALYSIS_SETTINGS_KEY, "export_footnote_text"])
   ]);
 
   const rawAaConfig = settings[ARTIFICIAL_ANALYSIS_SETTINGS_KEY];

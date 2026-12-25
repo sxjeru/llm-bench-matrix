@@ -154,3 +154,54 @@ describe("updateModelParamsBatch", () => {
     expect(mock.transaction).not.toHaveBeenCalled();
   });
 });
+
+describe("applyModelParamsSuggestions", () => {
+  test("guards updates with IS NULL conditions and counts concurrent skips", async () => {
+    const returning = vi.fn<() => Promise<UpdatedRow[]>>()
+      .mockResolvedValueOnce([{ id: 1 }])
+      .mockResolvedValueOnce([]);
+    const where = vi.fn(() => ({ returning }));
+    const set = vi.fn(() => ({ where }));
+    const update = vi.fn(() => ({ set }));
+    const select = vi.fn(() => ({
+      from: vi.fn(() => ({
+        innerJoin: vi.fn(() => ({
+          where: vi.fn(() => ({
+            orderBy: vi.fn().mockResolvedValue([
+              {
+                modelId: 1,
+                modelName: "Qwen3-235B-A22B",
+                providerName: "Alibaba",
+                modelCreatedAt: new Date("2026-01-01T00:00:00.000Z"),
+                totalParamsB: null,
+                activatedParamsB: null,
+                paramsIsEstimated: false,
+                paramsNote: null
+              },
+              {
+                modelId: 2,
+                modelName: "Llama-3-70B",
+                providerName: "Meta",
+                modelCreatedAt: new Date("2026-01-01T00:00:00.000Z"),
+                totalParamsB: null,
+                activatedParamsB: null,
+                paramsIsEstimated: false,
+                paramsNote: null
+              }
+            ])
+          }))
+        }))
+      }))
+    }));
+    const transaction = vi.fn(async (callback: (tx: { update: typeof update }) => Promise<unknown>) =>
+      callback({ update })
+    );
+
+    const { applyModelParamsSuggestions } = await importParamsModule({ select, update, transaction } as unknown as ReturnType<typeof createDbMock>["db"]);
+    const result = await applyModelParamsSuggestions();
+
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(where).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ appliedCount: 1, skippedCount: 1 });
+  });
+});

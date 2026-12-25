@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { GET } from "@/app/api/public/github-stars/route";
 import {
-  GET,
   GITHUB_STARS_CACHE_HEADERS,
   _resetLastKnownStarCountForTest
-} from "@/app/api/public/github-stars/route";
+} from "@/app/api/public/github-stars/helpers";
 import * as githubStarsModule from "@/lib/github-stars";
 
 vi.mock("@/lib/github-stars", async (importOriginal) => {

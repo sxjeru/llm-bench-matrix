@@ -15,10 +15,12 @@ import {
 // 120 requests per IP per 60-second window for lightweight single-cell trend clicks
 const limiter = createRateLimiter(120, 60_000);
 
+const PG_INT4_MAX = 2_147_483_647;
+
 function parseRecordId(raw: string | null): number | null {
   if (!raw || !/^\d+$/.test(raw.trim())) return null;
   const parsed = Number.parseInt(raw.trim(), 10);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= PG_INT4_MAX ? parsed : null;
 }
 
 function createCellHistoryEtag(dashboardVersion: string, recordId: number) {

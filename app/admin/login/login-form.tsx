@@ -6,6 +6,32 @@ import { TurnstileWidget, TurnstileWidgetRef } from "@/components/turnstile-widg
 
 const HAS_TURNSTILE = Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY);
 
+function extractApiErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === "string") {
+    return error.trim() || fallback;
+  }
+  if (error && typeof error === "object") {
+    const record = error as { formErrors?: unknown; fieldErrors?: unknown };
+    if (Array.isArray(record.formErrors)) {
+      const formMsg = record.formErrors.find(
+        (item): item is string => typeof item === "string" && item.trim().length > 0
+      );
+      if (formMsg) return formMsg;
+    }
+    if (record.fieldErrors && typeof record.fieldErrors === "object") {
+      for (const value of Object.values(record.fieldErrors as Record<string, unknown>)) {
+        if (Array.isArray(value)) {
+          const fieldMsg = value.find(
+            (item): item is string => typeof item === "string" && item.trim().length > 0
+          );
+          if (fieldMsg) return fieldMsg;
+        }
+      }
+    }
+  }
+  return fallback;
+}
+
 export function AdminLoginForm() {
   const [password, setPassword] = useState("");
   const [turnstileToken, setTurnstileToken] = useState("");
@@ -17,6 +43,7 @@ export function AdminLoginForm() {
   const [showChangeDialog, setShowChangeDialog] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [changePasswordError, setChangePasswordError] = useState("");
   const [changingPassword, setChangingPassword] = useState(false);
 
   function getRedirectTarget() {
@@ -57,9 +84,12 @@ export function AdminLoginForm() {
         })
       });
 
-      const result = await response.json();
+      const result = (await response.json().catch(() => ({}))) as {
+        error?: unknown;
+        mustChangePassword?: boolean;
+      };
       if (!response.ok) {
-        setError(result.error || "登录失败");
+        setError(extractApiErrorMessage(result.error, "登录失败"));
         setLoginStatus("idle");
         // 登录失败后重置人机验证 Token，防止复用已失效的验证凭证
         turnstileRef.current?.reset();
@@ -68,6 +98,8 @@ export function AdminLoginForm() {
       }
 
       if (result.mustChangePassword) {
+        setError("");
+        setChangePasswordError("");
         setShowChangeDialog(true);
         setLoginStatus("idle");
         return;
@@ -86,17 +118,17 @@ export function AdminLoginForm() {
     event.preventDefault();
 
     if (newPassword.length < 8) {
-      setError("新密码至少 8 位");
+      setChangePasswordError("新密码至少 8 位");
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      setError("两次输入的新密码不一致");
+      setChangePasswordError("两次输入的新密码不一致");
       return;
     }
 
     setChangingPassword(true);
-    setError("");
+    setChangePasswordError("");
 
     try {
       const response = await fetch("/api/admin/change-password", {
@@ -110,16 +142,16 @@ export function AdminLoginForm() {
         })
       });
 
-      const result = await response.json();
+      const result = (await response.json().catch(() => ({}))) as { error?: unknown };
       if (!response.ok) {
-        setError(result.error || "修改密码失败");
+        setChangePasswordError(extractApiErrorMessage(result.error, "修改密码失败"));
         return;
       }
 
       setShowChangeDialog(false);
       enterAdmin();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "修改密码失败");
+      setChangePasswordError(e instanceof Error ? e.message : "修改密码失败");
     } finally {
       setChangingPassword(false);
     }
@@ -129,6 +161,9 @@ export function AdminLoginForm() {
     <>
       {showChangeDialog ? (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="force-change-password-title"
           style={{
             position: "fixed",
             inset: 0,
@@ -140,8 +175,15 @@ export function AdminLoginForm() {
           }}
         >
           <section className="card" style={{ maxWidth: 520, width: "100%", margin: 0 }}>
-            <h2>请立即修改初始密码</h2>
-            <p className="subtitle">检测到你正在使用默认密码 `change-me`，继续前必须先完成改密。</p>
+            <h2 id="force-change-password-title">请立即修改初始密码</h2>
+            <p className="subtitle">
+              检测到你正在使用默认密码 <code>change-me</code>，继续前必须先完成改密。
+            </p>
+            {changePasswordError ? (
+              <div className="notice error" role="alert">
+                {changePasswordError}
+              </div>
+            ) : null}
             <form onSubmit={onChangePassword}>
               <div className="flex flex-col gap-3">
                 <div>

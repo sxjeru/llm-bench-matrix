@@ -5,6 +5,8 @@ export interface TurnstileVerifyParams {
   token?: string | null;
   remoteIp?: string;
   secretKey?: string;
+  expectedHostname?: string;
+  expectedAction?: string;
   timeoutMs?: number;
 }
 
@@ -26,6 +28,8 @@ export async function verifyTurnstileToken({
   token,
   remoteIp,
   secretKey = process.env.TURNSTILE_SECRET_KEY,
+  expectedHostname = process.env.TURNSTILE_EXPECTED_HOSTNAME,
+  expectedAction,
   timeoutMs = DEFAULT_TIMEOUT_MS
 }: TurnstileVerifyParams): Promise<TurnstileVerifyResult> {
   // 未配置 Secret Key 时自动跳过验证（兼容本地开发与未启用 Turnstile 的环境）
@@ -72,9 +76,36 @@ export async function verifyTurnstileToken({
       };
     }
 
-    const data = (await response.json()) as { success?: boolean; "error-codes"?: string[] };
+    const data = (await response.json()) as {
+      success?: boolean;
+      hostname?: string;
+      action?: string;
+      "error-codes"?: string[];
+    };
 
     if (data && data.success === true) {
+      const normalizedExpectedHostname = expectedHostname?.trim().toLowerCase();
+      if (normalizedExpectedHostname) {
+        const actualHostname = typeof data.hostname === "string" ? data.hostname.trim().toLowerCase() : "";
+        if (actualHostname !== normalizedExpectedHostname) {
+          return {
+            success: false,
+            error: "人机验证来源域名不匹配，请刷新后重试"
+          };
+        }
+      }
+
+      const normalizedExpectedAction = expectedAction?.trim();
+      if (normalizedExpectedAction) {
+        const actualAction = typeof data.action === "string" ? data.action.trim() : "";
+        if (actualAction !== normalizedExpectedAction) {
+          return {
+            success: false,
+            error: "人机验证操作类型不匹配，请刷新后重试"
+          };
+        }
+      }
+
       return { success: true, bypassed: false };
     }
 

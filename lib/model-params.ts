@@ -1,4 +1,4 @@
-import { eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withCacheMutation } from "@/lib/cache-mutation";
 import { db } from "@/lib/db/client";
@@ -262,20 +262,32 @@ export async function applyModelParamsSuggestions(
       activatedParamsB: parsed.activatedParamsB === null ? null : parsed.activatedParamsB.toString(),
       isEstimated: parsed.isEstimated
     });
-    appliedCount += 1;
   }
 
   if (updates.length > 0) {
     await withCacheMutation(["dashboard"], async (tx) => {
       for (const update of updates) {
-        await tx
+        // Guard inside the transaction so concurrent manual edits or merges are never overwritten.
+        const [updated] = await tx
           .update(models)
           .set({
             totalParamsB: update.totalParamsB,
             activatedParamsB: update.activatedParamsB,
             paramsIsEstimated: update.isEstimated
           })
-          .where(eq(models.id, update.modelId));
+          .where(and(
+            eq(models.id, update.modelId),
+            isNull(models.totalParamsB),
+            isNull(models.activatedParamsB),
+            isNull(models.mergedIntoModelId)
+          ))
+          .returning({ id: models.id });
+
+        if (updated) {
+          appliedCount += 1;
+        } else {
+          skippedCount += 1;
+        }
       }
     });
   }

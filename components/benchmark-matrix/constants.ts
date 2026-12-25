@@ -18,6 +18,11 @@ export { SOURCE_ALL, SOURCE_EMPTY } from "@/lib/source-utils";
 export const OVERALL_ROW_KEY = "__OVERALL__";
 export const SOURCE_NEW_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 export const SOURCE_NEW_LATEST_COUNT = 2;
+export const SOURCE_QUICK_BAR_MAX_CANDIDATES = 16;
+export const SOURCE_GROUP_AUTO_COLLAPSE_LIMIT = 4;
+export const SOURCE_RECENT_MAX_COUNT = 8;
+export const PINNED_SOURCES_STORAGE_KEY = "benchmark-matrix:pinned-sources";
+export const RECENT_SOURCES_STORAGE_KEY = "benchmark-matrix:recent-sources";
 export { MODALITY_OPTIONS } from "@/lib/modality";
 export const SHOW_CATEGORY_STORAGE_KEY = "benchmark-matrix:show-category";
 export const SHOW_DUPLICATE_STORAGE_KEY = "benchmark-matrix:show-duplicate";
@@ -94,7 +99,7 @@ export const HEATMAP_PRESETS = {
 } as const;
 
 export const DEFAULT_HEATMAP_PRESET_KEY = "classic" as const;
-export const DEFAULT_HEATMAP_ALPHA = 0.55;
+export const DEFAULT_HEATMAP_ALPHA = 0.63;
 export const MIN_HEATMAP_ALPHA = 0.24;
 export const MAX_HEATMAP_ALPHA = 0.92;
 

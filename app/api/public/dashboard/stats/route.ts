@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { withApiLogging } from "@/lib/api-logging";
-import { getDashboardStats } from "@/lib/db/queries";
+import { getDashboardStats, type DashboardStats } from "@/lib/db/queries";
+import { CacheVersionChangedError } from "@/lib/cache-version-changed";
 import { createRateLimiter, getRateLimitKey } from "@/lib/rate-limit";
 import { ifNoneMatchMatches } from "@/lib/http-etag";
 import { createPublicDashboardStatsEtag } from "@/lib/dashboard-snapshot-cache";
@@ -48,7 +49,17 @@ async function handleDashboardStatsRequest(request: Request) {
     );
   }
 
-  const stats = await getDashboardStats();
+  let stats: DashboardStats;
+  let forceVersion: string | undefined;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      stats = await (forceVersion === undefined ? getDashboardStats() : getDashboardStats(null, forceVersion));
+      break;
+    } catch (error) {
+      if (!(error instanceof CacheVersionChangedError) || attempt >= 2) throw error;
+      forceVersion = error.versions.dashboard;
+    }
+  }
   const etag = createPublicDashboardStatsEtag(stats);
 
   const headers = {

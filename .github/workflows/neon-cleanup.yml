@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   delete-branch:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: neondatabase/delete-branch-action@v3

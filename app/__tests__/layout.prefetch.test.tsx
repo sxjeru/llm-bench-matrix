@@ -55,4 +55,29 @@ describe("RootLayout prefetch", () => {
     expect(footnoteCard).not.toBeNull();
     expect(activeVisitors).toEqual(<ActiveVisitors />);
   });
+
+  test("预加载脚本仅在首页与散点页触发并吞掉未接管 rejection", () => {
+    const layout = RootLayout({ children: <div>content</div> });
+
+    const findScript = (node: ReactNode): ReactElement<{ dangerouslySetInnerHTML?: { __html: string } }> | null => {
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const match = findScript(child);
+          if (match) return match;
+        }
+        return null;
+      }
+      if (!isValidElement(node)) return null;
+      const el = node as ReactElement<{ dangerouslySetInnerHTML?: { __html: string }; children?: ReactNode }>;
+      if (el.type === "script") return el;
+      return findScript(el.props.children);
+    };
+
+    const script = findScript(layout);
+    const code = script?.props.dangerouslySetInnerHTML?.__html ?? "";
+    expect(code).toContain("p==='/'||p==='/scatter'||p==='/scatter/'");
+    expect(code).toContain("s.catch(function(){})");
+    expect(code).toContain("d.catch(function(){})");
+    expect(code).not.toContain("!location.pathname.startsWith('/admin')");
+  });
 });
