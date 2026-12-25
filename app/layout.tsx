@@ -44,7 +44,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{if(!location.pathname.startsWith('/admin')){window.__PRELOADED_FAST_STATS__=fetch('/api/public/dashboard/stats');window.__PRELOADED_SNAPSHOT__=fetch('/api/public/dashboard');}}catch(e){}`
+            __html: `try{var p=location.pathname;if(p==='/'||p==='/scatter'||p==='/scatter/'){var s=fetch('/api/public/dashboard/stats');s.catch(function(){});window.__PRELOADED_FAST_STATS__=s;var d=fetch('/api/public/dashboard');d.catch(function(){});window.__PRELOADED_SNAPSHOT__=d;}}catch(e){}`
           }}
         />
       </head>

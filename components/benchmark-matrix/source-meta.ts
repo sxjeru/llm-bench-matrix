@@ -243,7 +243,8 @@ export function buildSourceMetaList(
   for (const item of rawItems) {
     if (item.isAll || item.isAggregator || item.isEmpty) continue;
     if (item.providerName) {
-      providerCount.set(item.providerName, (providerCount.get(item.providerName) ?? 0) + 1);
+      const normalizedProviderKey = item.providerName.toLowerCase();
+      providerCount.set(normalizedProviderKey, (providerCount.get(normalizedProviderKey) ?? 0) + 1);
     } else if (item.familyKey) {
       unmatchedFamilyCount.set(item.familyKey, (unmatchedFamilyCount.get(item.familyKey) ?? 0) + 1);
       if (!unmatchedFamilySample.has(item.familyKey)) {
@@ -269,7 +270,7 @@ export function buildSourceMetaList(
       };
     }
 
-    if (item.providerName && !isOtherProviderName(item.providerName) && (providerCount.get(item.providerName) ?? 0) >= 2) {
+    if (item.providerName && !isOtherProviderName(item.providerName) && (providerCount.get(item.providerName.toLowerCase()) ?? 0) >= 2) {
       return {
         ...item,
         groupKey: `provider:${item.providerName.toLowerCase()}`,

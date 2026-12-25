@@ -151,10 +151,10 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
         }
 
         const response = await (preloaded ?? fetch("/api/public/dashboard/stats", { signal: controller.signal }));
-        if (!response.ok) return;
+        if (controller.signal.aborted || !response.ok) return;
 
         const payload = await response.json() as { stats: PublicDashboardStats };
-        if (snapshotArrived) return;
+        if (controller.signal.aborted || snapshotArrived) return;
         setFastStats(payload.stats);
       } catch {
         // 指标卡是附属信息，失败就留在占位符上等完整快照兜底；
@@ -173,6 +173,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
         // 命中 304 时它会直接复用磁盘上的压缩副本并以 200 交回完整 body。
         // 首屏若已由 HTML head 预加载则优先复用，消灭串行等待。
         const response = await (preloaded ?? fetch("/api/public/dashboard", { signal: controller.signal }));
+        if (controller.signal.aborted) return;
         if (!response.ok) {
           throw new Error(`Failed to load dashboard snapshot: ${response.status}`);
         }
@@ -184,6 +185,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
         if (controller.signal.aborted) return;
 
         const wire = await parseSnapshotResponse(response, controller.signal);
+        if (controller.signal.aborted) return;
         const nextSnapshot = decodePublicDashboardSnapshot(wire);
 
         setStage("indexing");

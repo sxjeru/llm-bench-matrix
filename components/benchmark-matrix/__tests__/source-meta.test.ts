@@ -150,4 +150,24 @@ describe("source-meta", () => {
       ["更早", ["Old"]]
     ]);
   });
+
+  test("厂商分组计数不区分大小写", () => {
+    const rows: MatrixInputRow[] = [
+      makeRow({ providerName: "OpenAI", modelName: "GPT-5", source: "text:GPT-5" }),
+      makeRow({ providerName: "openai", modelName: "GPT-5.1", source: "text:GPT-5.1" })
+    ];
+    const list = buildSourceMetaList(
+      rows,
+      [
+        { key: SOURCE_ALL, label: "All" },
+        { key: "text:GPT-5", label: "text:GPT-5" },
+        { key: "text:GPT-5.1", label: "text:GPT-5.1" }
+      ],
+      new Map()
+    );
+    const byKey = new Map(list.map((item) => [item.key, item]));
+
+    expect(byKey.get("text:GPT-5")?.groupKey).toBe("provider:openai");
+    expect(byKey.get("text:GPT-5.1")?.groupKey).toBe("provider:openai");
+  });
 });

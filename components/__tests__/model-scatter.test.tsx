@@ -1,3 +1,4 @@
+import { Activity } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { renderReady } from "@/tests/flush-microtasks";
 import { describe, expect, test, vi, beforeEach } from "vitest";
@@ -657,6 +658,52 @@ describe("ModelScatter", () => {
     const { container } = await renderScatter();
 
     expect(axisLabel(container, "x")).toBe("Output Price");
+  });
+
+  test("Activity 保活切回且 URL 带新参数时重新水合并保留新 URL", async () => {
+    const replaceStateSpy = vi.spyOn(window.history, "replaceState");
+    window.history.replaceState(null, "", "/scatter?x=price-output&y=params");
+    mockSearchParams = new URLSearchParams("x=price-output&y=params");
+
+    const renderWrapped = (mode: "visible" | "hidden", urlSyncEnabled: boolean) => (
+      <Activity mode={mode}>
+        <ModelScatter
+          rows={rows}
+          modelPrices={modelPrices}
+          modelParams={modelParams}
+          urlSyncEnabled={urlSyncEnabled}
+        />
+      </Activity>
+    );
+
+    const { container, rerender } = await renderReady(renderWrapped("visible", true));
+    expect(axisLabel(container, "x")).toBe("Output Price");
+    expect(axisLabel(container, "y")).toBe("Params");
+
+    replaceStateSpy.mockClear();
+
+    // 切离散点页（Activity 隐藏）
+    await act(async () => {
+      rerender(renderWrapped("hidden", false));
+    });
+
+    // 带新参数切回散点页
+    window.history.replaceState(null, "", "/scatter?x=params&y=price-output");
+    replaceStateSpy.mockClear();
+    mockSearchParams = new URLSearchParams("x=params&y=price-output");
+
+    await act(async () => {
+      rerender(renderWrapped("visible", true));
+    });
+
+    expect(axisLabel(container, "x")).toBe("Params");
+    expect(axisLabel(container, "y")).toBe("Output Price");
+    expect(replaceStateSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "",
+      expect.stringContaining("x=price-output&y=params")
+    );
+    replaceStateSpy.mockRestore();
   });
 
   test("URL 中不存在或不属于当前指标的快照 ID 会被自动清理", async () => {

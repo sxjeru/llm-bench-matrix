@@ -92,8 +92,11 @@ export function useMatrixSourceTabs({
   const [pinnedSourceKeys, setPinnedSourceKeys] = useState<string[]>([]);
   const [recentSourceKeys, setRecentSourceKeys] = useState<string[]>([]);
   const [isSourcePrefsLoaded, setIsSourcePrefsLoaded] = useState(false);
+  const sourcePrefsInitializedRef = useRef(false);
 
   useEffect(() => {
+    if (sourcePrefsInitializedRef.current) return;
+    sourcePrefsInitializedRef.current = true;
     const nextPinned = loadPinnedSources();
     const nextRecent = loadRecentSources();
     enqueueStateUpdate(() => {

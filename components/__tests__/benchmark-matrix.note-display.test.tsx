@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderReady } from "@/tests/flush-microtasks";
 import { describe, expect, test, vi } from "vitest";
 
@@ -84,7 +84,7 @@ describe("BenchmarkMatrix 星号值显示", () => {
   });
 
   test("带#前缀的数值保留#符号显示", async () => {
-    await renderReady(
+    const { container } = await renderReady(
       <BenchmarkMatrix
         rows={[
           {
@@ -113,10 +113,13 @@ describe("BenchmarkMatrix 星号值显示", () => {
       />
     );
 
-    expect(screen.getByText("#2")).toBeInTheDocument();
-    expect(screen.getByText("＃1")).toBeInTheDocument();
-    expect(screen.queryByText(/^2$/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/^1$/)).not.toBeInTheDocument();
+    const tbody = container.querySelector("tbody");
+    expect(tbody).not.toBeNull();
+    const tableBody = within(tbody!);
+    expect(tableBody.getByText("#2")).toBeInTheDocument();
+    expect(tableBody.getByText("＃1")).toBeInTheDocument();
+    expect(tableBody.queryByText(/^2$/)).not.toBeInTheDocument();
+    expect(tableBody.queryByText(/^1$/)).not.toBeInTheDocument();
   });
 
   test("tooltip 会隐藏数值和 source 都相同的重复记录", async () => {

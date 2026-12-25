@@ -511,11 +511,16 @@ export function BenchmarkMatrix({
   const hasParamsData = modelParams.length > 0;
   const effectiveShowParamsRows = showParamsRows && hasParamsData;
 
+  const sourceNewRefTimeInitializedRef = useRef(false);
+  const canvasSupportCheckedRef = useRef(false);
+
   useEffect(() => {
     enqueueStateUpdate(() => setIsClientReady(true));
   }, []);
 
   useEffect(() => {
+    if (sourceNewRefTimeInitializedRef.current) return;
+    sourceNewRefTimeInitializedRef.current = true;
     enqueueStateUpdate(() => setSourceNewReferenceTime(Date.now()));
   }, []);
 
@@ -563,6 +568,8 @@ export function BenchmarkMatrix({
   }, [showDuplicateRows]);
 
   useEffect(() => {
+    if (canvasSupportCheckedRef.current) return;
+    canvasSupportCheckedRef.current = true;
     const nextSupportsWebpExport = canEncodeCanvasMimeType("image/webp");
     const nextSupportsAvifExport = canEncodeCanvasMimeType("image/avif");
 
@@ -1692,7 +1699,7 @@ export function BenchmarkMatrix({
             cell.allEntries,
             activeSource,
             matrixRow.higherIsBetter,
-            "latest",
+            sourceValueMode,
             { benchmarkName: matrixRow.benchmark, benchmarkType: matrixRow.category }
           );
           if (deltaRaw !== null) {
@@ -1749,6 +1756,7 @@ export function BenchmarkMatrix({
     modelColumns,
     displaySourceValueDeltasInCells,
     activeSource,
+    sourceValueMode,
     isCompareActive,
     compareBaselineModelName,
     compareModelSet

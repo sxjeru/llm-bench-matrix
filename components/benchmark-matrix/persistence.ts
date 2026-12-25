@@ -1,4 +1,4 @@
-import { useEffect, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import {
   COLUMN_WIDTH_BY_SOURCE_STORAGE_KEY,
   DEFAULT_HEATMAP_ALPHA,
@@ -326,7 +326,13 @@ export function useMatrixPreferenceStorage({
   paramsRowsInOverall,
   setParamsRowsInOverall
 }: MatrixPreferenceStorageOptions) {
+  const modelSelectionLoadedRef = useRef(false);
+  const modelOrderLoadedRef = useRef(false);
+  const columnWidthLoadedRef = useRef(false);
+
   useEffect(() => {
+    if (modelSelectionLoadedRef.current) return;
+    modelSelectionLoadedRef.current = true;
     const nextSelectionBySource = loadModelSelectionBySource();
 
     enqueueStateUpdate(() => {
@@ -338,6 +344,8 @@ export function useMatrixPreferenceStorage({
   }, [modelSelectionBySourceRef, setIsModelSelectionLoaded]);
 
   useEffect(() => {
+    if (modelOrderLoadedRef.current) return;
+    modelOrderLoadedRef.current = true;
     const nextModelOrderBySource = loadModelOrderBySource();
 
     enqueueStateUpdate(() => {
@@ -355,6 +363,8 @@ export function useMatrixPreferenceStorage({
   }, [modelOrderBySource, isModelOrderLoaded]);
 
   useEffect(() => {
+    if (columnWidthLoadedRef.current) return;
+    columnWidthLoadedRef.current = true;
     const nextColumnWidthBySource = loadColumnWidthBySource();
 
     enqueueStateUpdate(() => {
@@ -366,6 +376,7 @@ export function useMatrixPreferenceStorage({
   }, [columnWidthBySourceRef, setIsColumnWidthLoaded]);
 
   useEffect(() => {
+    if (showCategoryLoadedRef.current) return;
     const nextShowCategory = loadStoredBoolean(SHOW_CATEGORY_STORAGE_KEY);
 
     enqueueStateUpdate(() => {
@@ -377,6 +388,7 @@ export function useMatrixPreferenceStorage({
   }, [setShowCategory, showCategoryLoadedRef]);
 
   useEffect(() => {
+    if (showDuplicateLoadedRef.current) return;
     const nextShowDuplicateRows = loadStoredBoolean(SHOW_DUPLICATE_STORAGE_KEY);
 
     enqueueStateUpdate(() => {
@@ -388,6 +400,7 @@ export function useMatrixPreferenceStorage({
   }, [setShowDuplicateRows, showDuplicateLoadedRef]);
 
   useEffect(() => {
+    if (showSourceValuesLoadedRef.current) return;
     const nextShowSourceValues = loadStoredBoolean(SHOW_SOURCE_VALUES_STORAGE_KEY);
 
     enqueueStateUpdate(() => {
@@ -399,6 +412,7 @@ export function useMatrixPreferenceStorage({
   }, [setShowSourceValues, showSourceValuesLoadedRef]);
 
   useEffect(() => {
+    if (showPriceRowsLoadedRef.current) return;
     const nextShowPriceRows = loadStoredBoolean(SHOW_PRICE_ROWS_STORAGE_KEY);
 
     enqueueStateUpdate(() => {
@@ -410,6 +424,7 @@ export function useMatrixPreferenceStorage({
   }, [setShowPriceRows, showPriceRowsLoadedRef]);
 
   useEffect(() => {
+    if (showParamsRowsLoadedRef.current) return;
     const nextShowParamsRows = loadStoredBoolean(SHOW_PARAMS_ROWS_STORAGE_KEY);
 
     enqueueStateUpdate(() => {
@@ -421,6 +436,7 @@ export function useMatrixPreferenceStorage({
   }, [setShowParamsRows, showParamsRowsLoadedRef]);
 
   useEffect(() => {
+    if (priceRowsInOverallLoadedRef.current) return;
     const nextPriceRowsInOverall = loadStoredBoolean(PRICE_ROWS_IN_OVERALL_STORAGE_KEY);
 
     enqueueStateUpdate(() => {
@@ -432,6 +448,7 @@ export function useMatrixPreferenceStorage({
   }, [setPriceRowsInOverall, priceRowsInOverallLoadedRef]);
 
   useEffect(() => {
+    if (paramsRowsInOverallLoadedRef.current) return;
     const nextParamsRowsInOverall = loadStoredBoolean(PARAMS_ROWS_IN_OVERALL_STORAGE_KEY);
 
     enqueueStateUpdate(() => {
@@ -494,6 +511,7 @@ export function useExportPresetStorage({
   setExportIncludeFootnote
 }: ExportPresetStorageOptions) {
   useEffect(() => {
+    if (exportPresetLoadedRef.current) return;
     const nextExportPreset = loadExportPreset();
 
     enqueueStateUpdate(() => {
@@ -515,6 +533,7 @@ export function useExportPresetStorage({
   }, [exportPreset, exportPresetLoadedRef]);
 
   useEffect(() => {
+    if (exportIncludeFootnoteLoadedRef.current) return;
     const nextIncludeFootnote = loadStoredBoolean(EXPORT_FOOTNOTE_ENABLED_STORAGE_KEY);
 
     enqueueStateUpdate(() => {
@@ -542,6 +561,7 @@ export function useHeatmapPaletteStorage({
   setHeatmapPresetSelection
 }: HeatmapPaletteStorageOptions) {
   useEffect(() => {
+    if (heatmapPaletteLoadedRef.current) return;
     const nextHeatmap = loadHeatmapPaletteStorage();
 
     enqueueStateUpdate(() => {

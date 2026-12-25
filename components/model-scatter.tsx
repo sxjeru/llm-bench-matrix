@@ -150,6 +150,9 @@ export function ModelScatter({
   >([]);
 
   const hydratedRef = useRef(false);
+  const lastSyncedQueryRef = useRef<string | null>(null);
+  const skipUrlSyncOnceRef = useRef(false);
+  const canvasSupportCheckedRef = useRef(false);
   const searchParamsRef = useRef(searchParams);
   const captureRef = useRef<HTMLDivElement | null>(null);
   const chartCaptureRef = useRef<HTMLDivElement | null>(null);
@@ -167,6 +170,8 @@ export function ModelScatter({
   }, []);
 
   useEffect(() => {
+    if (canvasSupportCheckedRef.current) return;
+    canvasSupportCheckedRef.current = true;
     const nextSupportsWebpExport = canEncodeCanvasMimeType("image/webp");
     const nextSupportsAvifExport = canEncodeCanvasMimeType("image/avif");
 
@@ -528,18 +533,39 @@ export function ModelScatter({
     );
   }, [allMetrics, defaultViewMatrixRows]);
 
-  // 首帧统一水合：localStorage 提供基线，URL 参数覆盖其上，分享链接因此永远优先
+  // 首帧统一水合：localStorage 提供基线，URL 参数覆盖其上，分享链接因此永远优先；
+  // Activity 保活切回且 URL 携带了新查询串时重新按 URL 水合，避免旧状态反向覆盖新链接。
   useEffect(() => {
-    if (hydratedRef.current) return;
+    const currentQuery = searchParams.toString();
+    const shouldInitialHydrate = !hydratedRef.current;
+    const shouldRehydrateFromUrl =
+      urlSyncEnabled
+      && hydratedRef.current
+      && currentQuery.length > 0
+      && currentQuery !== lastSyncedQueryRef.current;
+
+    if (!shouldInitialHydrate && !shouldRehydrateFromUrl) return;
+
     hydratedRef.current = true;
+    lastSyncedQueryRef.current = currentQuery;
+    searchParamsRef.current = searchParams;
+    if (shouldRehydrateFromUrl) {
+      skipUrlSyncOnceRef.current = true;
+    }
 
     const fromUrl = parseScatterSearchParams(searchParams);
-    const restored = {
-      ...loadScatterPreferences(),
-      // 带坐标轴的分享链接使用链接里的叠加层设置，缺省时按轴自动选择。
-      ...(fromUrl.xKey || fromUrl.yKey ? { showPareto: null, showTrendLine: null } : {}),
-      ...fromUrl
-    };
+    const hasAxisOverride = Boolean(fromUrl.xKey || fromUrl.yKey);
+    const restored = shouldInitialHydrate
+      ? {
+          ...loadScatterPreferences(),
+          // 带坐标轴的分享链接使用链接里的叠加层设置，缺省时按轴自动选择。
+          ...(hasAxisOverride ? { showPareto: null, showTrendLine: null } : {}),
+          ...fromUrl
+        }
+      : {
+          ...(hasAxisOverride ? { showPareto: null, showTrendLine: null } : {}),
+          ...fromUrl
+        };
 
     // 恢复的轴在矩阵默认视图之外时（分享链接或上次停留的轴），把对应模式的记忆打开，
     // 否则开关按默认值关闭会让该轴没有数据，链接无法原样复现
@@ -548,8 +574,6 @@ export function ModelScatter({
     );
     if (restoredKeys.some((key) => !defaultViewMetricKeys.has(key))) {
       const mode = restoredKeys.includes(OVERALL_METRIC_SLUG) ? "overall" : "other";
-      // 首帧水合的一次性初始化，与下方 setViewState 同属挂载期同步
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setLowCoveragePrefs((prev) => (prev[mode] ? prev : { ...prev, [mode]: true }));
     }
 
@@ -561,7 +585,7 @@ export function ModelScatter({
     // 用 state 而非 ref 放行 URL 同步：ref 会在同一轮 effect 里就被置真，
     // 导致同步逻辑拿着尚未水合的默认状态把链接里的参数冲掉
     setIsHydrated(true);
-  }, [searchParams, defaultViewMetricKeys]);
+  }, [searchParams, defaultViewMetricKeys, urlSyncEnabled]);
 
   /**
    * 实际参与绘制的指标：关闭「含低覆盖指标」时，低覆盖 benchmark 仍保留在轴里，
@@ -639,6 +663,11 @@ export function ModelScatter({
   useEffect(() => {
     if (!isHydrated) return;
 
+    if (skipUrlSyncOnceRef.current) {
+      skipUrlSyncOnceRef.current = false;
+      return;
+    }
+
     // 本地偏好与地址栏分开：urlSyncEnabled 只管 URL，
     // keep-alive 隐藏态或内嵌复用时仍要记住用户选的轴与开关。
     saveScatterPreferences(viewState);
@@ -646,6 +675,7 @@ export function ModelScatter({
     if (!urlSyncEnabled) return;
 
     const query = buildScatterSearchParams(viewState, searchParamsRef.current);
+    lastSyncedQueryRef.current = query;
     const nextUrl = query ? `${pathname}?${query}` : pathname;
     if (`${window.location.pathname}${window.location.search}` === nextUrl) return;
 

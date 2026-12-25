@@ -468,4 +468,36 @@ describe("DashboardProvider", () => {
     render(<Outside />);
     expect(screen.getByTestId("outside")).toHaveTextContent("no");
   });
+
+  test("快照 JSON 解析途中卸载时不再继续构建派生索引", async () => {
+    const spyBySource = vi.spyOn(selectors, "buildRowsBySource");
+    let settleJson!: (value: unknown) => void;
+    const jsonPromise = new Promise((resolve) => {
+      settleJson = resolve;
+    });
+
+    stubFetchByRoute({
+      snapshot: async () => ({
+        ok: true,
+        status: 200,
+        json: () => jsonPromise
+      }) as Response
+    });
+
+    const { unmount } = render(
+      <DashboardProvider>
+        <HomeBenchmarkMatrix />
+      </DashboardProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("解析数据 · 2/4");
+    });
+
+    unmount();
+    settleJson(encodePublicDashboardSnapshot(SNAPSHOT));
+    await flushDeferredDerived();
+
+    expect(spyBySource).not.toHaveBeenCalled();
+  });
 });
