@@ -8,6 +8,7 @@ import {
   PRICE_CATEGORY_LABEL,
   PRICE_INPUT_ROW_KEY,
   PRICE_OUTPUT_ROW_KEY,
+  PROVIDER_TOP_COVERAGE_MODEL_LIMIT,
   RELEASE_DATE_ROW_KEY,
   SOURCE_ALL,
   SOURCE_NEW_LATEST_COUNT,
@@ -451,6 +452,23 @@ export function buildCoverageMetaByModel(
   return metaMap;
 }
 
+/** 取覆盖率最高的 Top-K 模型求均值，避免旧模型/低覆盖长尾拖累厂商覆盖率；不足 K 个则按实际数量求均值。 */
+function computeTopKAverageCoverageRate(
+  coverageRates: number[],
+  limit: number = PROVIDER_TOP_COVERAGE_MODEL_LIMIT
+): number {
+  if (coverageRates.length === 0 || limit <= 0) {
+    return 0;
+  }
+
+  const topRates = [...coverageRates]
+    .sort((left, right) => right - left)
+    .slice(0, limit);
+
+  const totalCoverage = topRates.reduce((acc, rate) => acc + rate, 0);
+  return totalCoverage / topRates.length;
+}
+
 export function buildProviderGroups(coverageMetaByModel: CoverageMetaByModel, sourceModelHint: string): ProviderGroup[] {
   const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
   const map = new Map<string, string[]>();
@@ -483,9 +501,10 @@ export function buildProviderGroups(coverageMetaByModel: CoverageMetaByModel, so
         return compareModelNameByColumnOrder(left, right, collator);
       });
 
-      const providerCoverageAverage = models.length > 0
-        ? models.reduce((acc, modelName) => acc + (coverageMetaByModel.get(modelName)?.coverageRate ?? 0), 0) / models.length
-        : 0;
+      // 独立按 coverageRate 降序取 Top-K，避免 models 因 isBaseModel 置顶而漏掉更高覆盖率的跨页签模型。
+      const providerCoverageAverage = computeTopKAverageCoverageRate(
+        models.map((modelName) => coverageMetaByModel.get(modelName)?.coverageRate ?? 0)
+      );
 
       const normalizedProvider = normalizeMatchToken(providerName);
       const isSourceRelated = sourceModelHint.length > 0 && (
@@ -2176,16 +2195,11 @@ export function buildProviderAverageCoveragePercentMap(
   const map = new Map<string, number>();
 
   providerGroups.forEach((group) => {
-    if (group.models.length === 0) {
-      map.set(group.providerName, 0);
-      return;
-    }
+    const averageCoverage = computeTopKAverageCoverageRate(
+      group.models.map((modelName) => displayedCoverageMetaByModel.metaMap.get(modelName)?.coverageRate ?? 0)
+    );
 
-    const totalCoverage = group.models.reduce((acc, modelName) => {
-      return acc + (displayedCoverageMetaByModel.metaMap.get(modelName)?.coverageRate ?? 0);
-    }, 0);
-
-    map.set(group.providerName, Math.round((totalCoverage / group.models.length) * 100));
+    map.set(group.providerName, Math.round(averageCoverage * 100));
   });
 
   return map;

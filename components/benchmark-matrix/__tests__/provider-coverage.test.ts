@@ -1,0 +1,90 @@
+import { describe, expect, test } from "vitest";
+
+import {
+  buildProviderAverageCoveragePercentMap,
+  buildProviderGroups,
+  type CoverageMetaByModel,
+  type DisplayedCoverageMetaByModel,
+  type ProviderGroup
+} from "@/components/benchmark-matrix/selectors";
+
+function createDisplayedCoverage(
+  ratesByModel: Record<string, number>,
+  displayedRowCount = 100
+): DisplayedCoverageMetaByModel {
+  const metaMap = new Map<string, { coveredCount: number; coverageRate: number }>();
+
+  Object.entries(ratesByModel).forEach(([modelName, coverageRate]) => {
+    metaMap.set(modelName, {
+      coveredCount: Math.round(coverageRate * displayedRowCount),
+      coverageRate
+    });
+  });
+
+  return { displayedRowCount, metaMap };
+}
+
+describe("provider Top-3 覆盖率", () => {
+  test("buildProviderAverageCoveragePercentMap 对超过 3 个模型的厂商只取最高的 3 个求均值", () => {
+    const providerGroups: ProviderGroup[] = [
+      {
+        providerName: "Gemini",
+        // 刻意打乱顺序，确保不依赖 group.models 既有排序
+        models: ["Old-2", "Flagship-3", "Old-1", "Flagship-1", "Flagship-2"]
+      },
+      {
+        providerName: "Duo",
+        models: ["Duo-1", "Duo-2"]
+      },
+      {
+        providerName: "Solo",
+        models: ["Solo-1"]
+      },
+      {
+        providerName: "Empty",
+        models: []
+      }
+    ];
+
+    const displayedCoverage = createDisplayedCoverage({
+      "Flagship-1": 0.49,
+      "Flagship-2": 0.38,
+      "Flagship-3": 0.26,
+      "Old-1": 0.08,
+      "Old-2": 0.04,
+      "Duo-1": 0.4,
+      "Duo-2": 0.2,
+      "Solo-1": 0.26
+    });
+
+    const percentMap = buildProviderAverageCoveragePercentMap(providerGroups, displayedCoverage);
+
+    // (0.49 + 0.38 + 0.26) / 3 = 0.3766... -> 38%（若按全量均值仅 25%）
+    expect(percentMap.get("Gemini")).toBe(38);
+    expect(percentMap.get("Duo")).toBe(30);
+    expect(percentMap.get("Solo")).toBe(26);
+    expect(percentMap.get("Empty")).toBe(0);
+  });
+
+  test("buildProviderGroups 按 Top-3 均值排序，且不受 baseModel 置顶影响", () => {
+    const coverageMetaByModel: CoverageMetaByModel = new Map([
+      // Base 模型覆盖率很低，但跨页签 3 个模型覆盖率很高，Top-3 应取 (0.5 + 0.4 + 0.3) / 3 = 0.4
+      // 全量均值仅 (0.05 + 0.04 + 0.04 + 0.03 + 0.5 + 0.4 + 0.3) / 7 ≈ 0.194
+      ["BigBaseLow", { providerName: "BigLab", coveredCount: 5, coverageRate: 0.05, isBaseModel: true }],
+      ["BigBaseLow2", { providerName: "BigLab", coveredCount: 4, coverageRate: 0.04, isBaseModel: true }],
+      ["BigBaseLow3", { providerName: "BigLab", coveredCount: 4, coverageRate: 0.04, isBaseModel: true }],
+      ["BigOld", { providerName: "BigLab", coveredCount: 3, coverageRate: 0.03, isBaseModel: false }],
+      ["BigTop1", { providerName: "BigLab", coveredCount: 50, coverageRate: 0.5, isBaseModel: false }],
+      ["BigTop2", { providerName: "BigLab", coveredCount: 40, coverageRate: 0.4, isBaseModel: false }],
+      ["BigTop3", { providerName: "BigLab", coveredCount: 30, coverageRate: 0.3, isBaseModel: false }],
+      // 单模型厂商覆盖率 0.26：旧算法下会排在 BigLab 前，Top-3 下应排在 BigLab 后
+      ["SoloModel", { providerName: "SoloLab", coveredCount: 26, coverageRate: 0.26, isBaseModel: false }],
+      // 当前页签相关厂商仍置顶
+      ["PinnedModel", { providerName: "PinnedLab", coveredCount: 10, coverageRate: 0.1, isBaseModel: true }]
+    ]);
+
+    const groups = buildProviderGroups(coverageMetaByModel, "pinned");
+
+    expect(groups.map((group) => group.providerName)).toEqual(["PinnedLab", "BigLab", "SoloLab"]);
+  });
+});
