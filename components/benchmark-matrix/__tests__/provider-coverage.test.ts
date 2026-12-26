@@ -1,12 +1,18 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  buildActiveCoverageRowKeys,
+  buildAllRowsIndex,
+  buildCoveredModelsByGroupingKey,
+  buildDisplayedCoverageMetaByModel,
   buildProviderAverageCoveragePercentMap,
   buildProviderGroups,
   type CoverageMetaByModel,
   type DisplayedCoverageMetaByModel,
   type ProviderGroup
 } from "@/components/benchmark-matrix/selectors";
+import { getMatrixGroupingKey } from "@/components/benchmark-matrix/utils";
+import type { MatrixInputRow } from "@/components/benchmark-matrix/types";
 
 function createDisplayedCoverage(
   ratesByModel: Record<string, number>,
@@ -86,5 +92,125 @@ describe("provider Top-3 覆盖率", () => {
     const groups = buildProviderGroups(coverageMetaByModel, "pinned");
 
     expect(groups.map((group) => group.providerName)).toEqual(["PinnedLab", "BigLab", "SoloLab"]);
+  });
+});
+
+describe("buildActiveCoverageRowKeys", () => {
+  const sampleRows: MatrixInputRow[] = [
+    {
+      providerName: "Alpha",
+      modelName: "Model A",
+      benchmarkName: "MMLU",
+      benchmarkType: "General",
+      benchmarkCanonicalKey: "mmlu:general",
+      modalities: ["Text"],
+      benchTime: "2026-04-06T00:00:00.000Z",
+      valueRaw: "80",
+      valueNum: 80,
+      source: "text:S1"
+    },
+    {
+      providerName: "Alpha",
+      modelName: "Model A",
+      benchmarkName: "MMMU",
+      benchmarkType: "Vision",
+      benchmarkCanonicalKey: "mmmu:vision",
+      modalities: ["Vision"],
+      benchTime: "2026-04-06T00:00:00.000Z",
+      valueRaw: "70",
+      valueNum: 70,
+      source: "text:S1"
+    },
+    {
+      providerName: "Beta",
+      modelName: "Model B",
+      benchmarkName: "MMLU",
+      benchmarkType: "General",
+      benchmarkCanonicalKey: "mmlu:general",
+      modalities: ["Text"],
+      benchTime: "2026-04-06T00:00:00.000Z",
+      valueRaw: "75",
+      valueNum: 75,
+      source: "text:S1"
+    },
+    {
+      providerName: "Alpha",
+      modelName: "Model A",
+      benchmarkName: "EmptyBench",
+      benchmarkType: "General",
+      benchmarkCanonicalKey: "emptybench:general",
+      modalities: ["Text"],
+      benchTime: "2026-04-06T00:00:00.000Z",
+      valueRaw: "--",
+      valueNum: null,
+      source: "text:S1"
+    }
+  ];
+
+  const allRowsIndex = buildAllRowsIndex(sampleRows, false);
+  const coveredModelsByGroupingKey = buildCoveredModelsByGroupingKey(allRowsIndex);
+  const mmluKey = getMatrixGroupingKey(sampleRows[0]!, false);
+  const mmmuKey = getMatrixGroupingKey(sampleRows[1]!, false);
+
+  test("按模态、搜索、聚焦模型列与隐藏行过滤，并排除全空行", () => {
+    const allKeys = buildActiveCoverageRowKeys(
+      sampleRows,
+      coveredModelsByGroupingKey,
+      ["Model A", "Model B"],
+      false,
+      new Set(["Text", "Vision"])
+    );
+    expect(allKeys).toEqual([mmluKey, mmmuKey]);
+
+    const textOnlyKeys = buildActiveCoverageRowKeys(
+      sampleRows,
+      coveredModelsByGroupingKey,
+      ["Model A", "Model B"],
+      false,
+      new Set(["Text"])
+    );
+    expect(textOnlyKeys).toEqual([mmluKey]);
+
+    const searchKeys = buildActiveCoverageRowKeys(
+      sampleRows,
+      coveredModelsByGroupingKey,
+      ["Model A", "Model B"],
+      false,
+      new Set(["Text", "Vision"]),
+      "MMMU"
+    );
+    expect(searchKeys).toEqual([mmmuKey]);
+
+    const presenceKeys = buildActiveCoverageRowKeys(
+      sampleRows,
+      coveredModelsByGroupingKey,
+      ["Model A", "Model B"],
+      false,
+      new Set(["Text", "Vision"]),
+      "",
+      "Model B"
+    );
+    expect(presenceKeys).toEqual([mmluKey]);
+
+    const hiddenKeys = buildActiveCoverageRowKeys(
+      sampleRows,
+      coveredModelsByGroupingKey,
+      ["Model A", "Model B"],
+      false,
+      new Set(["Text", "Vision"]),
+      "",
+      null,
+      new Set([mmluKey])
+    );
+    expect(hiddenKeys).toEqual([mmmuKey]);
+
+    const meta = buildDisplayedCoverageMetaByModel(
+      ["Model A", "Model B"],
+      coveredModelsByGroupingKey,
+      presenceKeys
+    );
+    expect(meta.displayedRowCount).toBe(1);
+    expect(meta.metaMap.get("Model A")?.coverageRate).toBe(1);
+    expect(meta.metaMap.get("Model B")?.coverageRate).toBe(1);
   });
 });

@@ -493,6 +493,61 @@ describe("BenchmarkMatrix 跨页签模型覆盖", () => {
     expect(screen.getByLabelText("Model C").closest("label")).toHaveTextContent("100%");
   });
 
+  test("清空已选模型或显示价格/参数行不会改变模型筛选覆盖率", async () => {
+    await renderReady(
+      <BenchmarkMatrix
+        sourceOptions={["text:S1", "text:S2"]}
+        rows={[...baseRows]}
+        allRows={[...allRows]}
+        modelPrices={[
+          {
+            modelName: "Model A",
+            inputCost: 1,
+            outputCost: 2,
+            cacheReadCost: 0.5
+          },
+          {
+            modelName: "Model C",
+            inputCost: 3,
+            outputCost: 6,
+            cacheReadCost: 1
+          }
+        ]}
+        modelParams={[
+          {
+            modelName: "Model A",
+            totalParamsB: 100,
+            activatedParamsB: 20,
+            isEstimated: false,
+            note: null
+          }
+        ]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "展开模型筛选" }));
+
+    expect(screen.getByLabelText("Model A").closest("label")).toHaveTextContent("100%");
+    expect(screen.getByLabelText("Model B").closest("label")).toHaveTextContent("50%");
+    expect(screen.getByLabelText("Model C").closest("label")).toHaveTextContent("50%");
+
+    fireEvent.click(screen.getByRole("button", { name: /显示价格/ }));
+    fireEvent.click(screen.getByRole("button", { name: /显示参数量/ }));
+
+    expect(screen.getByText("Input Price")).toBeInTheDocument();
+    expect(screen.getByText("Params")).toBeInTheDocument();
+
+    expect(screen.getByLabelText("Model A").closest("label")).toHaveTextContent("100%");
+    expect(screen.getByLabelText("Model B").closest("label")).toHaveTextContent("50%");
+    expect(screen.getByLabelText("Model C").closest("label")).toHaveTextContent("50%");
+
+    fireEvent.click(screen.getByRole("button", { name: "清空模型" }));
+
+    expect(screen.getByLabelText("Model A").closest("label")).toHaveTextContent("100%");
+    expect(screen.getByLabelText("Model B").closest("label")).toHaveTextContent("50%");
+    expect(screen.getByLabelText("Model C").closest("label")).toHaveTextContent("50%");
+  });
+
   test("单 provider 超过 8 个模型时会默认折叠后续模型，并支持展开", async () => {
     const providerRows: Array<{
       providerName: string;

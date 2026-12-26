@@ -171,6 +171,7 @@ export {
   buildPriceMatrixRows,
   buildParamsMatrixRows,
   buildReleaseDateMatrixRow,
+  buildActiveCoverageRowKeys,
   buildDisplayedCoverageMetaByModel,
   filterMatrixRowsByModalities,
   filterMatrixRowsByPresence,

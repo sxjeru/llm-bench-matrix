@@ -58,6 +58,7 @@ import {
 } from "./benchmark-matrix/persistence";
 import {
   buildAaIndexRevisionsByRow,
+  buildActiveCoverageRowKeys,
   buildAllModelNames,
   buildAllRowsIndex,
   buildBaseBenchmarkKeySet,
@@ -1216,14 +1217,27 @@ export function BenchmarkMatrix({
     [includeParamsRowsInOverall, visibleParamsMatrixRows, includePriceRowsInOverall, visiblePriceMatrixRows, visiblePresenceFilteredMatrixRows]
   );
 
+  const activeCoverageRowKeys = useMemo(
+    () => buildActiveCoverageRowKeys(
+      baseSourceRows,
+      coveredModelsByGroupingKey,
+      allModelNames,
+      showDuplicateRows,
+      selectedModalitySet,
+      benchmarkSearchQuery,
+      rowPresenceFilterModel,
+      temporarilyHiddenRowKeySet
+    ),
+    [baseSourceRows, coveredModelsByGroupingKey, allModelNames, showDuplicateRows, selectedModalitySet, benchmarkSearchQuery, rowPresenceFilterModel, temporarilyHiddenRowKeySet]
+  );
+
   const displayedCoverageMetaByModel = useMemo(
     () => buildDisplayedCoverageMetaByModel(
       allModelNames,
       coveredModelsByGroupingKey,
-      visiblePresenceFilteredMatrixRows,
-      [...visibleParamsMatrixRows, ...visiblePriceMatrixRows]
+      activeCoverageRowKeys
     ),
-    [allModelNames, coveredModelsByGroupingKey, visiblePresenceFilteredMatrixRows, visibleParamsMatrixRows, visiblePriceMatrixRows]
+    [allModelNames, coveredModelsByGroupingKey, activeCoverageRowKeys]
   );
 
   const modelCoveragePercentMap = useMemo(

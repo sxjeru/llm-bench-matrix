@@ -1534,16 +1534,96 @@ export function filterMatrixRowsWithContent(
   return matrixRows.filter((row) => hasMatrixRowContent(row, modelColumns));
 }
 
+/**
+ * 基于当前页签基准行与主动行级筛选（模态、搜索、表头模型列聚焦、手动隐藏行）
+ * 计算筛选面板覆盖率使用的行键集合；不经过 selectedModels 与 coveragePrunedRows，
+ * 避免勾选/取消模型引起覆盖率反馈跳动。
+ */
+export function buildActiveCoverageRowKeys(
+  baseSourceRows: readonly MatrixInputRow[],
+  coveredModelsByGroupingKey: Map<string, Set<string>>,
+  allModelNames: readonly string[],
+  showDuplicateRows: boolean,
+  selectedModalitySet: Set<string>,
+  benchmarkSearchQuery: string = "",
+  rowPresenceFilterModel: string | null = null,
+  temporarilyHiddenRowKeySet?: ReadonlySet<string>
+): string[] {
+  if (selectedModalitySet.size === 0 || allModelNames.length === 0 || baseSourceRows.length === 0) {
+    return [];
+  }
+
+  const searchMatcher = createSearchMatcher(benchmarkSearchQuery);
+  const candidateModelSet = new Set(allModelNames);
+  const rowMetaByKey = new Map<
+    string,
+    { firstCategory: string; modalitySet: Set<string>; matchesSearch: boolean }
+  >();
+
+  baseSourceRows.forEach((row) => {
+    const matrixKey = getMatrixGroupingKey(row, showDuplicateRows);
+    if (temporarilyHiddenRowKeySet?.has(matrixKey)) return;
+
+    const category = row.benchmarkType || "General";
+    const matchesRowSearch = !searchMatcher || searchMatcher([row.benchmarkName, category]);
+    const rawModalities = row.modalities && row.modalities.length > 0
+      ? row.modalities
+      : [row.benchmarkType];
+    let meta = rowMetaByKey.get(matrixKey);
+
+    if (!meta) {
+      meta = {
+        firstCategory: category,
+        modalitySet: new Set<string>(),
+        matchesSearch: matchesRowSearch
+      };
+      rowMetaByKey.set(matrixKey, meta);
+    } else if (matchesRowSearch) {
+      meta.matchesSearch = true;
+    }
+
+    rawModalities.forEach((modality) => {
+      meta.modalitySet.add(modality);
+    });
+  });
+
+  const activeRowKeys: string[] = [];
+
+  rowMetaByKey.forEach((meta, matrixKey) => {
+    if (!meta.matchesSearch) return;
+
+    const modalities = normalizeModalityList(Array.from(meta.modalitySet), meta.firstCategory);
+    if (!modalities.some((modality) => selectedModalitySet.has(modality))) return;
+
+    const coveredModels = coveredModelsByGroupingKey.get(matrixKey);
+    if (!coveredModels || coveredModels.size === 0) return;
+
+    if (rowPresenceFilterModel && !coveredModels.has(rowPresenceFilterModel)) {
+      return;
+    }
+
+    let hasCandidateCoverage = false;
+    for (const modelName of coveredModels) {
+      if (candidateModelSet.has(modelName)) {
+        hasCandidateCoverage = true;
+        break;
+      }
+    }
+    if (!hasCandidateCoverage) return;
+
+    activeRowKeys.push(matrixKey);
+  });
+
+  return activeRowKeys;
+}
+
 export function buildDisplayedCoverageMetaByModel(
   allModelNames: string[],
   coveredModelsByGroupingKey: Map<string, Set<string>>,
-  presenceFilteredMatrixRows: MatrixRow[],
-  extraCoverageRows: MatrixRow[] = []
+  activeRowKeys: readonly string[]
 ): DisplayedCoverageMetaByModel {
-  const displayedRowKeys = Array.from(new Set([
-    ...presenceFilteredMatrixRows.map((row) => row.rowKey)
-  ]));
-  const displayedRowCount = displayedRowKeys.length + extraCoverageRows.length;
+  const displayedRowKeys = Array.from(new Set(activeRowKeys));
+  const displayedRowCount = displayedRowKeys.length;
   const coveredRowCountByModel = new Map<string, number>();
   const candidateModelSet = new Set(allModelNames);
 
@@ -1553,14 +1633,6 @@ export function buildDisplayedCoverageMetaByModel(
 
     coveredModels.forEach((modelName) => {
       if (!candidateModelSet.has(modelName)) return;
-      coveredRowCountByModel.set(modelName, (coveredRowCountByModel.get(modelName) ?? 0) + 1);
-    });
-  });
-
-  extraCoverageRows.forEach((row) => {
-    row.cells.forEach((cell, modelName) => {
-      if (!candidateModelSet.has(modelName)) return;
-      if (cell.valueNum === null || !Number.isFinite(cell.valueNum)) return;
       coveredRowCountByModel.set(modelName, (coveredRowCountByModel.get(modelName) ?? 0) + 1);
     });
   });
