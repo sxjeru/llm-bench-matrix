@@ -1262,7 +1262,7 @@ describe("BenchmarkMatrix source tabs", () => {
 
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
     expect(within(tablist).queryByRole("menu")).toBeNull();
-    const s4Button = dialog.querySelector('[data-source-picker-item="text:S4"] button');
+    const s4Button = dialog.querySelector('[data-source-picker-item="text:S4"]');
     expect(s4Button).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("tab", { name: "All" })).toHaveAttribute("aria-selected", "true");
   });
@@ -1370,7 +1370,7 @@ describe("BenchmarkMatrix source tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部 4 个来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
-    const s1Button = dialog.querySelector('[data-source-picker-item="text:S1"] button');
+    const s1Button = dialog.querySelector('[data-source-picker-item="text:S1"]');
     expect(s1Button).not.toBeNull();
     fireEvent.click(s1Button!);
 
@@ -1761,7 +1761,8 @@ describe("BenchmarkMatrix source tabs", () => {
     }
     expect(screen.getByRole("dialog", { name: "选择数据源" })).toBeInTheDocument();
 
-    // 收藏
+    // 收藏与复制位于提供商列表视图
+    fireEvent.click(within(dialog).getByRole("button", { name: "提供商" }));
     const pinButton = within(dialog).getByRole("button", { name: "收藏 Claude Opus 5.5" });
     fireEvent.click(pinButton);
     await waitFor(() => {
@@ -1809,6 +1810,7 @@ describe("BenchmarkMatrix source tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部 22 个来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "提供商" }));
     expect(within(dialog).getByRole("region", { name: "总览" })).toBeInTheDocument();
 
     const lingSection = within(dialog).getByRole("region", { name: "LingLab" });
@@ -1850,6 +1852,7 @@ describe("BenchmarkMatrix source tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "搜索或浏览全部 5 个来源" }));
     const dialog = screen.getByRole("dialog", { name: "选择数据源" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "提供商" }));
     const getSectionLabels = () => Array.from(dialog.querySelectorAll("section[aria-label]"))
       .map((el) => el.getAttribute("aria-label"));
 
@@ -1886,8 +1889,9 @@ describe("BenchmarkMatrix source tabs", () => {
     expect(recentStrip).toHaveClass("max-h-[26px]", "overflow-hidden");
     expect(recentStrip).not.toHaveClass("overflow-x-auto");
 
-    // 切换到「最近更新」：按时间分桶展示，且去掉说明注释与右侧来源计数
-    fireEvent.click(within(dialog).getByRole("button", { name: "最近更新" }));
+    // 默认选中「最近更新」：按时间分桶展示，且去掉说明注释与右侧来源计数
+    expect(within(dialog).getByRole("button", { name: "最近更新" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(dialog).getByRole("button", { name: "提供商" })).toHaveAttribute("aria-pressed", "false");
     expect(dialog.querySelector('[data-source-time-buckets="1"]')).not.toBeNull();
     expect(within(dialog).queryByText(/按最近更新倒序/)).toBeNull();
     expect(within(dialog).queryByText(/^\d+ 个来源$/)).toBeNull();

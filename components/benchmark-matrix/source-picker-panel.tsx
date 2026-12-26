@@ -192,7 +192,7 @@ export function SourcePickerPanel({
   const copyTimerRef = useRef<number | null>(null);
 
   const [query, setQuery] = useState("");
-  const [sortMode, setSortMode] = useState<SourcePickerSortMode>("provider");
+  const [sortMode, setSortMode] = useState<SourcePickerSortMode>("recent");
   const [groupSortMode, setGroupSortMode] = useState<SourceGroupSortMode>("count");
   const [scope, setScope] = useState<SourcePickerScope>("all");
   const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null);
