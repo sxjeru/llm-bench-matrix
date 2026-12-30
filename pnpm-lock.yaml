@@ -39,8 +39,8 @@ importers:
         specifier: ^0.45.4
         version: 0.45.4(@neondatabase/serverless@1.2.2)(@types/pg@8.23.1)(pg@8.23.1)
       html2canvas-pro:
-        specifier: ^2.6.9
-        version: 2.6.9
+        specifier: ^2.7.0
+        version: 2.7.0
       lucide-react:
         specifier: ^1.96.0
         version: 1.96.0(@types/react@19.3.4)(react@19.3.1)
@@ -2340,8 +2340,8 @@ packages:
   html-escaper@2.0.2:
     resolution: {integrity: sha512-H2iMtd0I4Mt5eYiapRdIDjp+XzelXQ0tFE4JS7YFwFevXXMmOp9myNrUvCg0D6ws8iqkRPBfKHgbwig1SmlLfg==}
 
-  html2canvas-pro@2.6.9:
-    resolution: {integrity: sha512-LL84pNW3YN/NMN4v/4i8T7oqXDPLog1Iq+syRWDV4LDNsSRbJR2APe9TQWPj6wbDGlkDFl1OPvyPziNRHK86WQ==}
+  html2canvas-pro@2.7.0:
+    resolution: {integrity: sha512-6ejyDcLNfSknev3g3zjnmcEWohjypaP9TOV8+JAmAAHzuIehOAwJQZH0RyPbWE1fIO49LHaJ4zajYL4O2x3RCg==}
 
   ignore@5.3.2:
     resolution: {integrity: sha512-hsBTNUqQTDwkWtcdYI2i06Y/nUBEsNEDJKjWdigLvegy8kDuJAS8uRlpkkcQpyEXL0Z/pjDy5HBmMjRCJ2gq+g==}
@@ -5447,7 +5447,7 @@ snapshots:
 
   html-escaper@2.0.2: {}
 
-  html2canvas-pro@2.6.9: {}
+  html2canvas-pro@2.7.0: {}
 
   ignore@5.3.2: {}
 
