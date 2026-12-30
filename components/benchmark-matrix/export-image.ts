@@ -211,13 +211,20 @@ export function applyExportPresenceFilterFallback(root: HTMLElement): void {
     glowEl.style.pointerEvents = "none";
     glowEl.style.zIndex = "1";
 
-    // 4. Ensure existing cell children render on top of the glow element
+    // 4. Ensure existing content children render on top of the glow element without
+    // disturbing positioned elements (e.g. .column-resize-handle styled via CSS).
     Array.from(cell.children).forEach((child) => {
       const childHtml = child as HTMLElement;
-      if (childHtml.style) {
-        if (!childHtml.style.position) {
-          childHtml.style.position = "relative";
-        }
+      if (!childHtml.style || childHtml.classList.contains("column-resize-handle")) return;
+
+      const childComputedStyle = cell.ownerDocument.defaultView?.getComputedStyle(childHtml);
+      const computedPosition = childHtml.style.position || childComputedStyle?.position || "";
+      if (!computedPosition || computedPosition === "static") {
+        childHtml.style.position = "relative";
+      }
+
+      const computedZIndex = Number.parseInt(childHtml.style.zIndex || childComputedStyle?.zIndex || "", 10);
+      if (!Number.isFinite(computedZIndex) || computedZIndex < 2) {
         childHtml.style.zIndex = "2";
       }
     });

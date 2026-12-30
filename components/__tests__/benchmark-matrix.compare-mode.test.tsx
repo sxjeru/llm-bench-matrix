@@ -298,4 +298,70 @@ describe("BenchmarkMatrix 模型比较", () => {
     expect(childDiv.style.zIndex).toBe("2");
     expect(childDiv.style.position).toBe("relative");
   });
+
+  test("导出列存在性过滤激活列兜底不会覆盖列宽拖拽柄或其他已定位子元素的 position 与更高 z-index", () => {
+    const root = document.createElement("div");
+    const header = document.createElement("th");
+    const contentDiv = document.createElement("div");
+    const resizeHandle = document.createElement("span");
+    resizeHandle.className = "column-resize-handle";
+    const badgeEl = document.createElement("span");
+
+    header.setAttribute("data-presence-active", "1");
+    header.appendChild(contentDiv);
+    header.appendChild(resizeHandle);
+    header.appendChild(badgeEl);
+    root.appendChild(header);
+
+    const defaultView = header.ownerDocument.defaultView;
+    const originalGetComputedStyle = defaultView?.getComputedStyle.bind(defaultView);
+    if (defaultView && originalGetComputedStyle) {
+      vi.spyOn(defaultView, "getComputedStyle").mockImplementation((el) => {
+        if (el === resizeHandle) {
+          return { position: "absolute", zIndex: "120" } as CSSStyleDeclaration;
+        }
+        if (el === badgeEl) {
+          return { position: "absolute", zIndex: "10" } as CSSStyleDeclaration;
+        }
+        if (el === header) {
+          return { paddingBottom: "6px" } as CSSStyleDeclaration;
+        }
+        return originalGetComputedStyle(el);
+      });
+    }
+
+    try {
+      __applyExportPresenceFilterFallbackForTest(root);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(contentDiv.style.position).toBe("relative");
+    expect(contentDiv.style.zIndex).toBe("2");
+    expect(resizeHandle.style.position).toBe("");
+    expect(resizeHandle.style.zIndex).toBe("");
+    expect(badgeEl.style.position).toBe("");
+    expect(badgeEl.style.zIndex).toBe("");
+    expect(header.style.paddingBottom).toBe("4px");
+  });
+
+  test("导出列存在性过滤激活列兜底即使在无样式表环境下也会跳过 column-resize-handle", () => {
+    const root = document.createElement("div");
+    const header = document.createElement("th");
+    const contentDiv = document.createElement("div");
+    const resizeHandle = document.createElement("span");
+    resizeHandle.className = "column-resize-handle";
+
+    header.setAttribute("data-presence-active", "1");
+    header.appendChild(contentDiv);
+    header.appendChild(resizeHandle);
+    root.appendChild(header);
+
+    __applyExportPresenceFilterFallbackForTest(root);
+
+    expect(contentDiv.style.position).toBe("relative");
+    expect(contentDiv.style.zIndex).toBe("2");
+    expect(resizeHandle.style.position).toBe("");
+    expect(resizeHandle.style.zIndex).toBe("");
+  });
 });
